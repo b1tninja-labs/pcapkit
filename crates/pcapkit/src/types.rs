@@ -5,7 +5,7 @@
 pub struct Timestamp {
     /// Whole seconds.
     pub secs: u64,
-    /// Nanoseconds within the second, always below 1_000_000_000.
+    /// Nanoseconds within the second, always below one billion.
     pub nanos: u32,
 }
 
