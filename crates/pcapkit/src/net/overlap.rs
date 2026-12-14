@@ -20,14 +20,7 @@ use std::collections::BTreeMap;
 use super::{Flags, FragmentSpan, Network};
 use crate::link::MAX_VLAN_DEPTH;
 
-/// Most unfinished datagrams remembered at once. The key is chosen by the sender, so without a cap a capture
-/// of first fragments grows the state with its length; this many is far above what a lab link has in flight.
-pub const MAX_TRACKED_DATAGRAMS: usize = 1024;
-
-/// Most separate runs of octets remembered for one datagram. Touching runs are joined, so fragments in order
-/// or in reverse order need one; a sender leaving a gap after every fragment could otherwise make about four
-/// thousand. With [`MAX_TRACKED_DATAGRAMS`] this bounds the runs to 256 KiB.
-pub const MAX_RANGES_PER_DATAGRAM: usize = 32;
+pub use crate::limits::{MAX_RANGES_PER_DATAGRAM, MAX_TRACKED_DATAGRAMS};
 
 /// Where a packet was seen. Fragments are only compared within one scope, because a router's two sides
 /// captured in one file would otherwise look like repeats.

@@ -6,6 +6,7 @@
 
 pub mod decode;
 pub mod flow;
+pub mod limits;
 pub mod link;
 pub mod net;
 pub mod pcap;

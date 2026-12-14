@@ -54,12 +54,7 @@ pub const VERSION_MAJOR: u16 = 2;
 /// Minor version of the format (draft-ietf-opsawg-pcap-09, section 4).
 pub const VERSION_MINOR: u16 = 4;
 
-/// The default cap on the captured length of one record: 16 MiB.
-///
-/// The draft sets no limit below what its 32-bit field can express. This is a decision of this crate, so that
-/// a length claimed by a file cannot make [`StreamReader`] buffer without bound. A reader can be given
-/// another value in [`Options::max_record_len`]; [`Writer`] refuses records above this one.
-pub const MAX_RECORD_LEN: u32 = 16 * 1024 * 1024;
+pub use crate::limits::MAX_RECORD_LEN;
 
 /// How a reader treats a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -8,9 +8,7 @@ use super::{Error, Flags, Fragment, FragmentSpan, Layer, array, be16, be32, prot
 /// Length of the fixed header.
 pub const HEADER_LEN: usize = 40;
 
-/// Most extension headers walked in one packet. RFC 8200 4.1 asks a node to accept any number, so
-/// this cap is the library's own, more than twice the seven headers of the recommended order.
-pub const MAX_EXT_HEADERS: usize = 16;
+pub use crate::limits::MAX_EXT_HEADERS;
 
 /// Largest payload of a reassembled datagram (RFC 8200 4.5).
 pub const MAX_REASSEMBLED_LEN: u32 = 65_535;

@@ -27,8 +27,7 @@ pub const HEADER_LEN: usize = 14;
 /// Octets one VLAN tag adds.
 pub const TAG_LEN: usize = 4;
 
-/// The most VLAN tags a frame may carry. A decision of this crate: the sources show at most two.
-pub const MAX_VLAN_DEPTH: usize = 4;
+pub use crate::limits::MAX_VLAN_DEPTH;
 
 /// The largest value of the type or length field that is a length (IANA "Ethertypes", `0000-05DC`).
 pub const MAX_LENGTH_FIELD: u16 = 0x05DC;

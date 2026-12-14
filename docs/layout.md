@@ -15,6 +15,7 @@ directory under `crates/`.
 
 - `pcap/`: classic pcap, read (whole and chunked) and write.
 - `pcapng/`: pcapng blocks and options, read (whole and chunked) and write.
+- `limits.rs`: every cap on what a file or packet may claim, with its default and reason; the other modules re-export theirs.
 - `link.rs`: Ethernet frames and VLAN tags.
 - `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, the layered view from the IP header, and the fragment overlap tracker.
 - `flow.rs`: one decoded packet per captured packet of either format, the port filter and format conversion.
