@@ -1,4 +1,6 @@
-//! The IPv4 header (RFC 791 3.1) and fragment recognition.
+//! The IPv4 header (RFC 791 3.1), decoded and encoded, and fragment recognition.
+
+use std::fmt;
 
 use super::{Error, Flags, Fragment, FragmentSpan, Layer, array, be16, next_option, protocol};
 use super::{csum, tcp, udp};
@@ -12,10 +14,12 @@ pub const MAX_HEADER_LEN: usize = 60;
 /// Largest datagram a total-length field can describe.
 pub const MAX_DATAGRAM_LEN: u32 = 65_535;
 
+const MAX_FRAGMENT_OFFSET: u16 = 0x1fff;
+
 /// The fields of an IPv4 header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header<'a> {
-    /// The whole header, options included.
+    /// The whole header, options included. [`Header::encode`] takes only the options from it.
     pub raw: &'a [u8],
     /// The type-of-service octet.
     pub tos: u8,
@@ -47,7 +51,60 @@ impl<'a> Header<'a> {
     /// The options area: everything after the fixed twenty octets.
     #[must_use]
     pub fn options_area(&self) -> &'a [u8] {
-        &self.raw[MIN_HEADER_LEN..]
+        self.raw.get(MIN_HEADER_LEN..).unwrap_or_default()
+    }
+
+    /// Appends the header to `out` and computes its checksum.
+    ///
+    /// The fields are written as they stand. The options and their padding are the octets of `raw`
+    /// after the first twenty, verbatim, and the header length is that of `raw`; a header with
+    /// no options may leave `raw` empty. `checksum` is ignored.
+    ///
+    /// # Errors
+    ///
+    /// Fails, leaving `out` as it was, when `raw` is neither empty nor a header length (a multiple
+    /// of four from twenty to sixty), the total length is below the header length, or the
+    /// fragment offset does not fit its thirteen bits.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let len = match self.raw.len() {
+            0 => MIN_HEADER_LEN,
+            n @ MIN_HEADER_LEN..=MAX_HEADER_LEN if n % 4 == 0 => n,
+            value => return Err(EncodeError::HeaderLength { value }),
+        };
+        if usize::from(self.total_length) < len {
+            return Err(EncodeError::TotalLength {
+                value: self.total_length,
+            });
+        }
+        if self.fragment_offset > MAX_FRAGMENT_OFFSET {
+            return Err(EncodeError::FragmentOffset {
+                value: self.fragment_offset,
+            });
+        }
+        let word = u16::from(self.reserved_flag) << 15
+            | u16::from(self.dont_fragment) << 14
+            | u16::from(self.more_fragments) << 13
+            | self.fragment_offset;
+        let mut header = [0; MAX_HEADER_LEN];
+        // `len` is at most sixty, so the header length in words fits the nibble.
+        header[0] = 0x40 | u8::try_from(len / 4).unwrap_or(0x0f);
+        header[1] = self.tos;
+        header[2..4].copy_from_slice(&self.total_length.to_be_bytes());
+        header[4..6].copy_from_slice(&self.identification.to_be_bytes());
+        header[6..8].copy_from_slice(&word.to_be_bytes());
+        header[8] = self.ttl;
+        header[9] = self.protocol;
+        header[12..16].copy_from_slice(&self.src);
+        header[16..20].copy_from_slice(&self.dst);
+        header[MIN_HEADER_LEN..len].copy_from_slice(if self.raw.is_empty() {
+            &[]
+        } else {
+            self.options_area()
+        });
+        let checksum = !csum::sum(&header[..len]);
+        header[10..12].copy_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&header[..len]);
+        Ok(())
     }
 
     /// The options in order, without end and no-operation. The walk stops at a malformed one.
@@ -70,6 +127,42 @@ impl<'a> Header<'a> {
         csum::verify(self.raw)
     }
 }
+
+/// Why a header could not be encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    /// `raw` is not empty and its length is not a header length.
+    HeaderLength {
+        /// The length of `raw`, in octets.
+        value: usize,
+    },
+    /// The total length is below the header length.
+    TotalLength {
+        /// The total length given.
+        value: u16,
+    },
+    /// The fragment offset does not fit in thirteen bits.
+    FragmentOffset {
+        /// The offset given, in units of eight octets.
+        value: u16,
+    },
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::HeaderLength { value } => write!(f, "IPv4 header length {value} is invalid"),
+            Self::TotalLength { value } => {
+                write!(f, "IPv4 total length {value} is below the header length")
+            }
+            Self::FragmentOffset { value } => {
+                write!(f, "IPv4 fragment offset {value} does not fit in 13 bits")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
 
 /// One IPv4 option other than end and no-operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
