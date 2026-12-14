@@ -12,7 +12,9 @@
 //!
 //! Only untagged and tagged Ethernet frames of link type Ethernet are decoded. Everything else is reported with its
 //! number and bytes as [`Unsupported`], never guessed. Nothing is stripped: the data of a frame keeps the padding
-//! and any frame check sequence the capture holds, and the network layer trims to its own length field.
+//! and any frame check sequence the capture holds. A frame cannot say whether it ends in a frame check sequence:
+//! the capture file does, and [`split_fcs`] (or [`crate::decode::layers`]) sets it apart. The sequence is never
+//! verified, because the document that defines it was not read.
 
 use std::fmt;
 
@@ -205,6 +207,18 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Splits the captured octets of a frame check sequence off the end of a captured packet, giving `(rest, fcs)`.
+///
+/// `fcs_len` is the length the capture states, and `missing` is how many octets of the packet were not captured
+/// (original length less captured length). Those are lost from the end, so from the frame check sequence first: a
+/// packet cut short by its snapshot length holds less of the sequence, or none. When `fcs_len` is more than there is,
+/// the whole of `data` is returned as the sequence.
+#[must_use]
+pub fn split_fcs(data: &[u8], fcs_len: usize, missing: usize) -> (&[u8], &[u8]) {
+    let present = fcs_len.saturating_sub(missing).min(data.len());
+    data.split_at(data.len() - present)
+}
 
 /// Decodes the link layer of a captured packet of the given link type.
 ///

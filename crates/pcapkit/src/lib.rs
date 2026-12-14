@@ -4,6 +4,7 @@
 //! The decode path is sans-I/O: it takes byte slices and returns values or errors. See the
 //! repository `PLAN.md` for scope and `ROADMAP.md` for the obligation matrix.
 
+pub mod decode;
 pub mod flow;
 pub mod link;
 pub mod net;
