@@ -1,4 +1,7 @@
-//! The IPv6 header and its extension-header chain (RFC 8200 3 and 4), with fragment recognition.
+//! The IPv6 header and its extension-header chain (RFC 8200 3 and 4), with fragment recognition,
+//! the fixed header's encoder and the final destination a routing header names.
+
+use std::fmt;
 
 use super::{Error, Flags, Fragment, FragmentSpan, Layer, array, be16, be32, protocol, tcp, udp};
 
@@ -13,6 +16,8 @@ pub const MAX_EXT_HEADERS: usize = 16;
 pub const MAX_REASSEMBLED_LEN: u32 = 65_535;
 
 const FRAGMENT_HEADER_LEN: usize = 8;
+
+const MAX_FLOW_LABEL: u32 = 0x000f_ffff;
 
 /// The fields of the fixed header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +36,64 @@ pub struct Header {
     pub src: [u8; 16],
     /// Destination address.
     pub dst: [u8; 16],
+}
+
+impl Header {
+    /// Appends the forty octets of the fixed header to `out`. Extension headers are not written.
+    ///
+    /// The fields are written as they stand, the payload length and next header included.
+    ///
+    /// # Errors
+    ///
+    /// Fails, leaving `out` as it was, when the flow label does not fit its twenty bits.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.flow_label > MAX_FLOW_LABEL {
+            return Err(EncodeError::FlowLabel {
+                value: self.flow_label,
+            });
+        }
+        let word = 6 << 28 | u32::from(self.traffic_class) << 20 | self.flow_label;
+        out.extend_from_slice(&word.to_be_bytes());
+        out.extend_from_slice(&self.payload_length.to_be_bytes());
+        out.extend_from_slice(&[self.next_header, self.hop_limit]);
+        out.extend_from_slice(&self.src);
+        out.extend_from_slice(&self.dst);
+        Ok(())
+    }
+}
+
+/// Why a header could not be encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    /// The flow label does not fit in twenty bits.
+    FlowLabel {
+        /// The label given.
+        value: u32,
+    },
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::FlowLabel { value } = *self;
+        write!(f, "IPv6 flow label {value:#x} does not fit in 20 bits")
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+/// The destination address of the upper-layer pseudo-header (RFC 8200 8.1), as far as the packet
+/// tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalDestination {
+    /// The address the checksum was computed with.
+    Address([u8; 16]),
+    /// `Segment List[0]` of a segment routing header, the ultimate segment (RFC 8754 4.1). With a
+    /// compressed segment list it may be a container and not the address (RFC 9800 6.5), which
+    /// the packet does not show: a checksum that matches it holds, one that does not proves
+    /// nothing.
+    LastSegment([u8; 16]),
+    /// A routing type that is not read here, or a routing header whose lengths contradict it.
+    Unknown,
 }
 
 /// Decodes the fixed header alone and returns it with every octet after it.
@@ -201,8 +264,8 @@ pub struct Packet<'a> {
     pub payload: &'a [u8],
     /// The fragment header, atomic ones included.
     pub fragment: Option<Fragment>,
-    /// "Segments left" of a routing header; non-zero means `header.dst` is not the final
-    /// destination.
+    /// "Segments left" of the last routing header where it is not zero; non-zero means
+    /// `header.dst` is not the final destination.
     pub segments_left: u8,
     /// Anomalies of this layer.
     pub flags: Flags,
@@ -216,6 +279,19 @@ impl<'a> Packet<'a> {
             kind: self.header.next_header,
             rest: self.extensions,
         }
+    }
+
+    /// The destination the upper-layer checksum uses: `header.dst` unless a routing header has
+    /// segments left, then what the last such header names. Routing types 0 (RFC 2460 4.4,
+    /// deprecated by RFC 5095), 2 (RFC 6275 6.4), 3 (RFC 6554 3) and 4 (RFC 8754 2) are read.
+    #[must_use]
+    pub fn final_destination(&self) -> FinalDestination {
+        self.extension_headers()
+            .filter(|ext| ext.kind == protocol::IPV6_ROUTE && ext.data[3] != 0)
+            .last()
+            .map_or(FinalDestination::Address(self.header.dst), |ext| {
+                routed_destination(ext.data, self.header.dst)
+            })
     }
 
     /// What identifies the datagram a fragment belongs to (RFC 8200 4.5): source, destination and
@@ -244,6 +320,46 @@ impl<'a> Packet<'a> {
             len: u32::try_from(len).unwrap_or(u32::MAX),
         })
     }
+}
+
+/// The final destination of a routing header with segments left. `data` is the whole header, at
+/// least eight octets, and `dst` the destination of the IPv6 header.
+fn routed_destination(data: &[u8], dst: [u8; 16]) -> FinalDestination {
+    let left = usize::from(data[3]);
+    let body = &data[8..];
+    let address = match data[2] {
+        // Address[1..n], Hdr Ext Len being 2n.
+        0 if data[1] % 2 == 0 && left <= body.len() / 16 => {
+            Some(FinalDestination::Address(array(body, body.len() - 16)))
+        }
+        // One home address: Hdr Ext Len 2, Segments Left 1.
+        2 if data[1] == 2 && left == 1 => Some(FinalDestination::Address(array(body, 0))),
+        3 => rpl_destination(data, dst).map(FinalDestination::Address),
+        // Segment List[0..=Last Entry]; a reduced list leaves Segments Left one past it.
+        4 => {
+            let entries = usize::from(data[4]) + 1;
+            (entries * 16 <= body.len() && left <= entries)
+                .then(|| FinalDestination::LastSegment(array(body, 0)))
+        }
+        _ => None,
+    };
+    address.unwrap_or(FinalDestination::Unknown)
+}
+
+/// `Address[n]` of an RPL source route (RFC 6554 3), whose first `CmprE` octets are those of
+/// `dst`, with n computed as in RFC 6554 4.2.
+fn rpl_destination(data: &[u8], mut dst: [u8; 16]) -> Option<[u8; 16]> {
+    let inner = 16 - usize::from(data[4] >> 4);
+    let elided = usize::from(data[4] & 0x0f);
+    let pad = usize::from(data[5] >> 4);
+    let body = &data[8..];
+    let before_last = body.len().checked_sub(pad + 16 - elided)?;
+    let count = before_last / inner + 1;
+    if before_last % inner != 0 || usize::from(data[3]) > count {
+        return None;
+    }
+    dst[elided..].copy_from_slice(&body[before_last..before_last + 16 - elided]);
+    Some(dst)
 }
 
 /// What the walk has seen so far.
@@ -368,7 +484,8 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
         walk.order(kind);
         match kind {
             protocol::IPV6_FRAGMENT => walk.fragment(data, at, stated),
-            protocol::IPV6_ROUTE => walk.segments_left = data[3],
+            protocol::IPV6_ROUTE if data[3] != 0 => walk.segments_left = data[3],
+            protocol::IPV6_ROUTE => {}
             _ => walk.options(data),
         }
         kind = data[0];

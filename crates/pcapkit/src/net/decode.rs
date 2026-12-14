@@ -59,8 +59,8 @@ pub fn decode(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
 /// Like [`decode`], and also verifies the IPv4 header checksum and the UDP or TCP checksum.
 ///
 /// A mismatch sets [`Flags::BAD_CHECKSUM`]. A transport checksum that cannot be checked (a
-/// fragment, a short capture, a routing header with segments left) sets
-/// [`Flags::CHECKSUM_UNVERIFIABLE`].
+/// fragment, a short capture, a routing header whose final destination is not known, see
+/// [`ip6::FinalDestination`]) sets [`Flags::CHECKSUM_UNVERIFIABLE`].
 #[must_use]
 pub fn decode_verifying(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
     run(bytes, hint, true)
@@ -141,20 +141,26 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
         out.flags.insert(Flags::INCOMPLETE_HEADER_CHAIN);
     }
     transport(out, packet.upper_protocol, packet.payload);
-    if verify {
-        if packet.segments_left != 0 && out.transport.is_some() {
-            out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
-            return;
-        }
-        let header = packet.header;
+    if verify && out.transport.is_some() {
+        let src = packet.header.src;
+        let (dst, conclusive) = match packet.final_destination() {
+            ip6::FinalDestination::Address(dst) => (dst, true),
+            ip6::FinalDestination::LastSegment(dst) => (dst, false),
+            ip6::FinalDestination::Unknown => {
+                out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
+                return;
+            }
+        };
         check(out, |transport| match transport {
-            Transport::Udp(u) => {
-                csum::udp_v6(header.src, header.dst, u.raw) == csum::Verdict::Valid
-            }
-            Transport::Tcp(t) => {
-                csum::verify_transport_v6(header.src, header.dst, protocol::TCP, t.raw)
-            }
+            Transport::Udp(u) => csum::udp_v6(src, dst, u.raw) == csum::Verdict::Valid,
+            Transport::Tcp(t) => csum::verify_transport_v6(src, dst, protocol::TCP, t.raw),
         });
+        // A zero UDP checksum is wrong whatever the destination is.
+        let zero = matches!(&out.transport, Some(Transport::Udp(u)) if u.checksum == 0);
+        if !conclusive && !zero && out.flags.contains(Flags::BAD_CHECKSUM) {
+            out.flags.remove(Flags::BAD_CHECKSUM);
+            out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! The Internet checksum: verification only, nothing is ever rewritten.
+//! The Internet checksum: verification, and the sum the IPv4 header encoder complements.
 //!
 //! RFC 1071 1: adjacent octets are paired into 16-bit words and summed in ones' complement; a
 //! receiver sums everything including the checksum field and expects all ones. An odd length is
