@@ -61,6 +61,22 @@ pub enum ErrorKind {
         /// Octets the block has for packet data.
         room: u32,
     },
+    /// An Enhanced Packet Block whose captured length is above its original length (4.3); strict
+    /// reading only.
+    CapturedExceedsOriginal {
+        /// The captured length.
+        captured: u32,
+        /// The original length.
+        original: u32,
+    },
+    /// An Enhanced Packet Block whose captured length is above its interface's `SnapLen` (4.2);
+    /// strict reading only.
+    CapturedExceedsSnapLen {
+        /// The captured length.
+        captured: u32,
+        /// The interface's `SnapLen`.
+        snaplen: u32,
+    },
     /// A packet block naming an interface the current section has not described (4.2).
     UnknownInterface {
         /// The interface id; 0 for a Simple Packet Block.
@@ -163,6 +179,14 @@ impl fmt::Display for ErrorKind {
                     "captured length {captured} does not fit the {room} octets of room"
                 )
             }
+            Self::CapturedExceedsOriginal { captured, original } => write!(
+                f,
+                "captured length {captured} is above the original length {original}"
+            ),
+            Self::CapturedExceedsSnapLen { captured, snaplen } => write!(
+                f,
+                "captured length {captured} is above the snapshot length {snaplen}"
+            ),
             Self::UnknownInterface { id } => write!(f, "interface {id} is not described"),
             Self::BadOption { code, length } => {
                 write!(f, "option {code} with length {length} is not allowed")

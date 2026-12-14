@@ -75,8 +75,12 @@ pub struct EnhancedPacket<'a> {
     pub ticks: u64,
     /// `ticks` converted with the interface's resolution and offset.
     pub timestamp: Timestamp,
-    /// Original Packet Length. It is reported as stored, even when below the captured length.
+    /// Original Packet Length, as stored.
     pub original_len: u32,
+    /// The captured length is above the original length. Only a lenient reader yields such a packet.
+    pub exceeds_original: bool,
+    /// The captured length is above the interface's `SnapLen`. Only a lenient reader yields such a packet.
+    pub exceeds_snaplen: bool,
     /// Packet Data, Captured Packet Length octets, without padding.
     pub data: &'a [u8],
     /// The block's options.
@@ -163,6 +167,8 @@ enum Step<'a> {
 #[derive(Clone, Debug)]
 struct State {
     limits: Limits,
+    /// Whether a captured length above the original length or the `SnapLen` is an error.
+    strict: bool,
     offset: u64,
     blocks: u64,
     sections: u64,
@@ -175,6 +181,7 @@ impl State {
     fn new(limits: Limits) -> Self {
         Self {
             limits,
+            strict: true,
             offset: 0,
             blocks: 0,
             sections: 0,
@@ -417,6 +424,21 @@ impl State {
         let after = padded(len).and_then(|n| rest.get(n..)).ok_or(bad)?;
         let options = Options::parse(after, endian, self.limits.max_options)?;
 
+        let exceeds_original = captured > original_len;
+        let exceeds_snaplen = interface.snaplen != 0 && captured > interface.snaplen;
+        if self.strict && exceeds_snaplen {
+            return Err(ErrorKind::CapturedExceedsSnapLen {
+                captured,
+                snaplen: interface.snaplen,
+            });
+        }
+        if self.strict && exceeds_original {
+            return Err(ErrorKind::CapturedExceedsOriginal {
+                captured,
+                original: original_len,
+            });
+        }
+
         let timestamp = interface
             .resolution
             .timestamp(ticks, interface.offset)
@@ -434,6 +456,8 @@ impl State {
             ticks,
             timestamp,
             original_len,
+            exceeds_original,
+            exceeds_snaplen,
             data,
             options,
         }))
@@ -535,6 +559,11 @@ fn time_options(options: &Options<'_>) -> Result<(Resolution, i64), ErrorKind> {
 ///
 /// As an iterator it yields each block, then at most one error, then nothing. It keeps no copy of
 /// the input, only the current section's interface table.
+///
+/// Reading is strict: an Enhanced Packet Block whose captured length is above its original length
+/// or above its interface's `SnapLen` is an error. A [`lenient`](Self::lenient) reader yields the
+/// packet and says so in [`EnhancedPacket::exceeds_original`] and
+/// [`EnhancedPacket::exceeds_snaplen`]. Every other fault is an error in both.
 #[derive(Clone, Debug)]
 pub struct Reader<'a> {
     rest: &'a [u8],
@@ -557,6 +586,19 @@ impl<'a> Reader<'a> {
             state: State::new(limits),
             done: false,
         }
+    }
+
+    /// A lenient reader of `input` with the default caps.
+    #[must_use]
+    pub fn lenient(input: &'a [u8]) -> Self {
+        Self::new(input).strictness(false)
+    }
+
+    /// Sets whether lying packet lengths are errors (`true`, the default) or flags.
+    #[must_use]
+    pub fn strictness(mut self, strict: bool) -> Self {
+        self.state.strict = strict;
+        self
     }
 
     /// The next block, `None` at the end of the input or after an error has been returned.
@@ -652,6 +694,14 @@ impl Feeder {
             start: 0,
             state: State::new(limits),
         }
+    }
+
+    /// Sets whether lying packet lengths are errors (`true`, the default) or flags, as
+    /// [`Reader::strictness`] does.
+    #[must_use]
+    pub fn strictness(mut self, strict: bool) -> Self {
+        self.state.strict = strict;
+        self
     }
 
     /// Appends the next chunk of the file. After an error the chunk is dropped.

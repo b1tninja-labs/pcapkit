@@ -87,3 +87,20 @@ the ones the rows cite. RFC 894 and RFC 1042 have unnumbered sections and are ci
 | RFC 826, RFC 792, RFC 4443 2.1 | framing only | `link.unsupported` | Reported, not decoded |
 | ISO/IEC TR 9577 Annex D (in the iso corpus) | yes | `link.unsupported` | Confirms SNAP identification; does not define the LLC SAP value, which is RFC 1042's |
 | RFC 8618 1, 9, 15, RFC 8497 3.6 | yes | none (pointers) | Informative references only; no byte layouts. RFC 8618 lists `https://www.tcpdump.org/` for pcap and `https://github.com/pcapng/pcapng` (commit 3c35b6a, March 2019) for pcapng: **leads for `src.pcap` and `src.pcapng`, not sources**; the pcap man page `https://www.tcpdump.org/manpages/pcap.3pcap.html` is its normative reference. RFC 8497 mentions the media type `vnd.tcpdump.pcap` only |
+
+## Link layer, as implemented (read 2026-12-13)
+
+IEEE 802.3 and 802.1Q are still in no corpus. `src/link.rs` takes the Ethernet and tag layouts from IETF documents
+that restate them, which is second-hand: where an IEEE text is obtained it replaces these. This supersedes, for
+`link.ethernet` and `link.vlan`, the RFC 7133 line in the table above.
+
+| Source | Read | Gives |
+|---|---|---|
+| RFC 9542 section 3, figures 2 and 3 | `rfc_read` | Destination, source, then an EtherType (0x0600 or more) or a frame length; LLC and SNAP after a length; 0x8870 as a length indication |
+| RFC 7133 appendix A, figures A-1 to A-4 (no errata) | `rfc_read` | Widths of the two addresses and the type field; C-TAG (0x8100) and S-TAG (0x88a8) with 3 bits of priority, 1 of CFI or DEI, 12 of VLAN identifier; S-TAG outside C-TAG |
+| RFC 6325 section 4.1.1; RFC 7780 section 7 | `rfc_read` | The same C-TAG layout; the middle bit is DEI since 802.1Q-2011 |
+| IANA "Ethertypes" (`ieee-802-numbers`, file updated 2024-11-03) | `iana_lookup`, `iana_read` | 0x0000 to 0x05DC is a length; 0x0800, 0x0806, 0x86DD, 0x8100, 0x88A8 |
+| RFC 1042 | `rfc_grep` | SNAP: DSAP and SSAP 170, control 3, organisation code, EtherType |
+| `draft-ietf-opsawg-pcaplinktype-18` section 2.2.1 | local text | `LINKTYPE_ETHERNET` is 1 |
+
+The VLAN depth cap of 4 is a decision of this crate; the sources show at most two tags.

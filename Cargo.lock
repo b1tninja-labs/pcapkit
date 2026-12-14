@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "pcapkit"
 version = "0.1.0"
+
+[[package]]
+name = "pcapkit-cli"
+version = "0.1.0"
+dependencies = [
+ "pcapkit",
+]

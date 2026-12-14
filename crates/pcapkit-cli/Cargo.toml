@@ -1,0 +1,21 @@
+[package]
+name = "pcapkit-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line tool to inspect, list and convert pcap and pcapng capture files."
+repository = "https://github.com/b1tninja-labs/pcapkit"
+publish = false # not published: depends on pcapkit, which is not on crates.io until its name is confirmed
+
+[[bin]]
+name = "pcapkit"
+path = "src/main.rs"
+# The library is also called `pcapkit`; documenting both would collide in target/doc.
+doc = false
+
+[dependencies]
+pcapkit = { path = "../pcapkit", version = "0.1.0" }
+
+[lints]
+workspace = true
