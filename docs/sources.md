@@ -1,10 +1,11 @@
 # pcapkit sources: the specification spine
 
-Written 2026-12-05 (M0 start). **In primarysource** means a tool of the `primarysource` MCP server serves it, with a
+Written 2026-12-05 (M0 start), brought up to the built code 2026-12-13. **In primarysource** means a tool of the `primarysource` MCP server serves it, with a
 ref (the RFC series: `rfc_*`); status and counts below were read through `rfc_info` on this date. **Not in any corpus**
 means searched and absent; the entry says where the primary text lives. **Web-read** means reached only through a
 summarising fetch or search snippet, so it is a lead, not verified text. **Unverified** is the state of everything
-this project knows about a format only from memory or from a secondary mention: the plan and the matrix deliberately
+this project knows about a format only from memory or from a secondary mention: the capture formats were in this state on
+2026-12-05 and have been read since (below). At that date the plan and the matrix deliberately
 state **no** byte layout, magic number, block type, option code, link-type value or EtherType from such a source
 (`ROADMAP.md`, rows `src.*`). Nothing here quotes a specification.
 
@@ -36,35 +37,42 @@ state **no** byte layout, magic number, block type, option code, link-type value
 | RFC 894 (STD 41) IP over Ethernet | `link.ethernet` | Current; 2 verified errata; the text has no numbered sections |
 | RFC 1042 (STD 43) IP over IEEE 802 | `link.unsupported` | Current; obsoletes RFC 948; 1 verified erratum; reported, not decoded in v1 |
 | RFC 1071 Computing the Internet checksum | `csum.verify` | Informational, not a standard; updated by RFC 1141; 3 verified errata |
-| RFC 7133 Appendix A, RFC 6325 4.1.1 | none | Appear in search results for 802.1Q; they are other protocols' use of a tag and are **not** a source for the tag format |
+| RFC 9542 3, RFC 7133 Appendix A, RFC 6325 4.1.1 | `link.ethernet`, `link.vlan` | Used for the Ethernet and tag layouts (see "Link layer, as implemented"). They restate the IEEE formats for their own protocols and are **not** IEEE 802.3 or 802.1Q |
 
 ## Capture formats (not in any corpus; unverified)
 
-| Source | Used for | Where to find the primary text | State |
+The heading above is as written on 2026-12-05. Since then the three drafts were imported and read from
+`D:\reference\draft` (the `primarysource` draft collection). All three are Internet-Drafts, work in progress. The IEEE
+texts are still in no corpus and were not read.
+
+| Source | Used for | Text read | State |
 |---|---|---|---|
-| pcap (classic savefile) format | `pcap.*` | The IETF draft for the libpcap file format, maintained in the IETF datatracker and on the `ietf-wg-opsawg` GitHub organisation; the pcap project's own documentation of the format | **Unverified.** Not in the RFC corpus; no document of that name exists in it as of the search above. Owner decision D7 |
-| pcapng format | `ng.*` | The IETF draft for pcapng from the same working group, with the block-type and option-code registries it defines (to be re-read raw for the registry state) | **Unverified.** Not in the RFC corpus. If the draft has since been published as an RFC the library has not synced it (`rfc_info` on the number once known) |
-| Link-layer header type registry | `pcap.linktype`, `link.unsupported` | The registry kept by the tcpdump / libpcap project; the same numbers are used by both formats | **Unverified**, the table is large and changes; read raw and record its date (`src.linktypes`) |
-| Ethernet II framing | `link.ethernet` | IEEE 802.3 (the standard), and RFC 894 for the IP encapsulation, which is in primarysource | The IEEE text is **not in any corpus** and is generally paywalled or behind a free-after-publication programme; read RFC 894 meanwhile |
-| 802.1Q VLAN tag | `link.vlan` | IEEE 802.1Q | **Not in any corpus**; RFCs mention the tag but are not its source |
-| EtherType values | `link.ethernet`, `link.vlan` | The IEEE EtherType registry, with the IANA Ethernet Numbers page as a convenience copy | **Unverified**; IPv4's value is read from RFC 894 and IP/ARP's from RFC 1042 p.48; the values for IPv6 and VLAN are not written anywhere in this repository until read |
-| IP protocol numbers | `ip4.header`, `ip6.ext` | The IANA protocol numbers registry | **Not read**; re-read raw (`src.recheck`) |
+| `draft-ietf-opsawg-pcap-09`, "PCAP Capture File Format", 2026-09-20 | `pcap.*` | `D:\reference\draft`; sha256 `5990e4bb032e396568266dcdc3dc7cb8befc059e49f6d8d5376f28a848a82a4d` | **Read.** Active draft, expires 2027-03-24. It gives no example capture |
+| `draft-ietf-opsawg-pcapng-06`, "PCAP Now Generic (pcapng) Capture File Format", 2026-09-19 | `ng.*` | `D:\reference\draft`; sha256 `0c95e9e7061fdae8a5c95b57e8f299e758de7fffbf0da43015a8cbd678d2539c` | **Read** for the blocks and options the crate interprets. Active draft, expires 2027-03-23 |
+| `draft-ietf-opsawg-pcaplinktype-18`, "Link-Layer Types for PCAP-related Capture File Formats", 2026-04-07 | `pcap.linktype`, `link.unsupported` | `D:\reference\draft`; sha256 `3836c1c7b83e8d4a1ca05f8d4743d85a83455d6ed16ec6f247b630d349c327f2` | **Read** (initial registry, 2.2.1). **Expired 2026-10-09**, though the datatracker still listed it Active on 2026-12-05 |
+| Ethernet II framing | `link.ethernet` | RFC 9542 3, RFC 7133 Appendix A, RFC 894 and the IANA "Ethertypes" registry | **IEEE 802.3 was not read** (in no corpus). The layout is the IETF and IANA restatement of it |
+| 802.1Q VLAN tag | `link.vlan` | RFC 7133 Appendix A, RFC 6325 4.1.1 and the IANA "Ethertypes" registry | **IEEE 802.1Q was not read** (in no corpus). Same reservation |
+| EtherType values | `link.ethernet`, `link.vlan` | The IANA "Ethertypes" registry (`ieee-802-numbers`) | **Read** from IANA's copy; the registry of record is IEEE's, which was not read |
+| IP protocol numbers | `ip4.header`, `ip6.ext` | The IANA protocol numbers registry | The code names it; **no raw read is recorded here** (`src.recheck`) |
 
 ## Windows capture path (partly web-read)
 
+The `pktmon` pages have since been read from the `primarysource` msdocs collection; `docs/capturing.md` records each
+page's date and hash. The Hyper-V rows remain second-hand.
+
 | Source | Used for | State |
 |---|---|---|
-| Microsoft Learn `pktmon` and `pktmon-syntax` | `hv.capture.howto`, `hv.capture.pktmon` | **Web-read** in pxekit's research document (S22): `pktmon` is in-box on current Windows 10 and Windows Server 2019 and later, filters by port, MAC and IP, `start -c --comp nics`, `stop`, and converts to a pcapng; the exact conversion verb is unconfirmed there (run `pktmon help` on the host). Re-read raw (`src.pktmon`) |
+| Microsoft Learn `pktmon`, `pktmon start`, `pktmon filter add`, `pktmon etl2pcap` | `hv.capture.howto`, `hv.capture.pktmon` | **Read** 2026-12-13 (`msdocs:pktmon`, `msdocs:pktmon-command`, `msdocs:pktmon-start`, `msdocs:pktmon-filter-add`, `msdocs:pktmon-etl2pcap`). The conversion verb is `etl2pcap`. By default `start` logs 128 bytes of each packet. Not run on a host |
 | ETL (Event Tracing for Windows log) file layout | `etl.parse` | **Not in `openspecs`** (searched). No primary document found; reverse engineering is out of scope. The pcapng that `pktmon` writes is the supported input (owner decision D2) |
 | Microsoft-specific blocks and options inside a `pktmon`-written pcapng | `hv.capture.pktmon` | **Unknown until a real file is read.** Nothing about them is assumed |
 | Hyper-V network adapter and switch behaviour | `hv.capture.howto` | pxekit's research document `docs/research/hyperv-network-boot.md` section 3 and 4.4; it is that project's source, cited second-hand here |
 
 ## Facts this file refuses to record
 
-pcap and pcapng magic numbers, header and block sizes, byte-order marks, option codes, block-type values, the
-default timestamp resolution, link-type numbers (including Ethernet's), EtherTypes (IPv6, VLAN; IPv4 and ARP are now read from RFC 894 and RFC 1042) and the tag layout of
-802.1Q. All are required by rows and all are read from the sources above when `src.*` closes; none is taken from
-memory, and a reviewer should treat any such number appearing in this repository before then as a defect.
+Until the drafts were read (2026-12-05) this repository stated no magic number, block size, option code, block type,
+link-type number, EtherType or tag layout. They are now recorded in the code, each module naming the draft or document
+above it was read from. The rule stands for what is still unread: nothing about IEEE 802.3, IEEE 802.1Q or the content
+of a `pktmon`-written file is taken from memory.
 
 ## Read 2026-12-05 (three read-only subagent passes, results recorded here)
 
@@ -90,9 +98,9 @@ the ones the rows cite. RFC 894 and RFC 1042 have unnumbered sections and are ci
 
 ## Link layer, as implemented (read 2026-12-13)
 
-IEEE 802.3 and 802.1Q are still in no corpus. `src/link.rs` takes the Ethernet and tag layouts from IETF documents
-that restate them, which is second-hand: where an IEEE text is obtained it replaces these. This supersedes, for
-`link.ethernet` and `link.vlan`, the RFC 7133 line in the table above.
+IEEE 802.3 and 802.1Q are still in no corpus and **were not read**. `src/link.rs` takes the Ethernet and tag layouts from IETF documents
+that restate them, which is second-hand: where an IEEE text is obtained it replaces these. The RFC table above
+says the same.
 
 | Source | Read | Gives |
 |---|---|---|

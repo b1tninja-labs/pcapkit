@@ -8,3 +8,16 @@ directory under `crates/`.
 - Integration tests live in `tests/` and use only the public API. Unit tests sit beside the code in
   `#[cfg(test)]` modules.
 - Lints are configured in the manifest (`[lints]`), not with `#![...]` attributes scattered in files.
+
+## Modules
+
+`crates/pcapkit/src/`:
+
+- `pcap/`: classic pcap, read (whole and chunked) and write.
+- `pcapng/`: pcapng blocks and options, read (whole and chunked) and write.
+- `link.rs`: Ethernet frames and VLAN tags.
+- `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, and the layered view from the IP header.
+- `flow.rs`: one decoded packet per captured packet of either format, the port filter and format conversion.
+- `types.rs`: `Timestamp` and `LinkType`.
+
+`crates/pcapkit-cli/src/` is the `pcapkit` command: the only code that opens files.
