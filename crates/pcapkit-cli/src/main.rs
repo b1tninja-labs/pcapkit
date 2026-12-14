@@ -4,9 +4,9 @@ mod args;
 mod report;
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use args::Command;
@@ -105,29 +105,26 @@ fn read_capped(source: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn convert(input: &Path, output: &Path, force: bool, out: &mut impl Write) -> Result<(), Failure> {
+    if same_file(input, output) {
+        return Err(Failure::Run(format!(
+            "{}: input and output are the same file",
+            output.display()
+        )));
+    }
     let bytes = load(input)?;
     // The whole result is made before the output is touched, so a bad input leaves no file behind.
     let converted = pcapkit::flow::convert(&bytes)
         .map_err(|error| Failure::Run(format!("{}: {error}", input.display())))?;
-    let failed = |error: io::Error| Failure::Run(format!("{}: {error}", output.display()));
-    let mut options = OpenOptions::new();
-    options.write(true);
-    if force {
-        options.create(true).truncate(true);
-    } else {
-        options.create_new(true);
-    }
-    let mut file = options.open(output).map_err(|error| {
-        if error.kind() == io::ErrorKind::AlreadyExists {
+    write_output(output, force, |file| file.write_all(&converted.bytes)).map_err(|error| {
+        if !force && error.kind() == io::ErrorKind::AlreadyExists {
             Failure::Run(format!(
                 "{}: already exists (use --force to replace it)",
                 output.display()
             ))
         } else {
-            failed(error)
+            Failure::Run(format!("{}: {error}", output.display()))
         }
     })?;
-    file.write_all(&converted.bytes).map_err(failed)?;
     writeln!(
         out,
         "wrote {} packets as {} to {}",
@@ -139,9 +136,91 @@ fn convert(input: &Path, output: &Path, force: bool, out: &mut impl Write) -> Re
     Ok(())
 }
 
+/// Creates `path`, or replaces it when `force` is set, with what `write` puts into the file. When `write` fails,
+/// a new output is removed and an old one keeps its contents.
+fn write_output(
+    path: &Path,
+    force: bool,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut create = OpenOptions::new();
+    create.write(true).create_new(true);
+    if !force {
+        return write_new(path, &create, write);
+    }
+    // Replace what a symbolic link points at, not the link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Opening it first also keeps a file that may not be written from being replaced.
+    let old = match OpenOptions::new().write(true).open(&target) {
+        Ok(mut file) => match file.metadata() {
+            Ok(old) if old.is_file() => Some(old),
+            // A device or a pipe cannot be replaced by renaming over it.
+            _ => return write(&mut file),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    // Written beside the target and renamed over it, so that the target is never truncated.
+    let mut name = target.clone().into_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(name);
+    write_new(&temporary, &create, |file| {
+        if let Some(old) = &old {
+            file.set_permissions(old.permissions())?;
+        }
+        write(file)
+    })?;
+    fs::rename(&temporary, &target).inspect_err(|_| {
+        // The rename error is the one to report.
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
+/// Creates a file that must not exist yet and removes it again if `write` fails.
+fn write_new(
+    path: &Path,
+    create: &OpenOptions,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = create.open(path)?;
+    let written = write(&mut file);
+    drop(file);
+    written.inspect_err(|_| {
+        // The write error is the one to report.
+        let _ = fs::remove_file(path);
+    })
+}
+
+/// Whether both paths lead to one existing file. Two hard links are two files here; replacing one of them leaves
+/// the other as it was.
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::read_capped;
+    use std::io::{self, Write};
+
+    use super::{read_capped, write_output};
+
+    #[test]
+    fn a_failed_write_leaves_the_output_as_it_was() {
+        let directory = std::env::temp_dir().join(format!("pcapkit-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let output = directory.join("out");
+        let fail = |file: &mut std::fs::File| {
+            file.write_all(b"half")?;
+            Err(io::Error::other("disk full"))
+        };
+        assert!(write_output(&output, false, fail).is_err());
+        assert!(!output.exists(), "a partial output was left");
+        std::fs::write(&output, b"precious").unwrap();
+        assert!(write_output(&output, true, fail).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"precious");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn input_above_the_cap_is_refused() {

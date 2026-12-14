@@ -203,3 +203,65 @@ fn a_failing_sink_is_reported() {
     let result = Writer::new(&mut small[..], Endian::Little, &[]);
     assert!(matches!(result, Err(WriteError::Io(_))));
 }
+
+/// A sink that takes what fits and then fails.
+struct Full {
+    room: usize,
+    taken: Vec<u8>,
+}
+
+impl std::io::Write for &mut Full {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let fits = bytes.len().min(self.room);
+        if fits == 0 {
+            return Err(std::io::Error::other("full"));
+        }
+        self.room -= fits;
+        self.taken.extend_from_slice(&bytes[..fits]);
+        Ok(fits)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn nothing_follows_a_block_the_sink_cut_short() {
+    let mut sink = Full {
+        room: 58,
+        taken: Vec::new(),
+    };
+    let mut writer = Writer::new(&mut sink, Endian::Little, &[]).unwrap();
+    writer.interface(LinkType(1), 0, &[]).unwrap();
+    assert!(matches!(
+        writer.packet(&record(0, b"abcd")),
+        Err(WriteError::Io(_))
+    ));
+    assert!(matches!(
+        writer.packet(&record(0, b"")),
+        Err(WriteError::Poisoned)
+    ));
+    assert!(matches!(
+        writer.interface(LinkType(1), 0, &[]),
+        Err(WriteError::Poisoned)
+    ));
+    assert!(matches!(
+        writer.section(Endian::Little, &[]),
+        Err(WriteError::Poisoned)
+    ));
+}
+
+#[test]
+fn a_time_with_a_second_of_nanoseconds_has_no_ticks() {
+    let mut writer = Writer::new(Vec::new(), Endian::Little, &[]).unwrap();
+    writer.interface(LinkType(1), 0, &[]).unwrap();
+    let time = Timestamp {
+        secs: 1,
+        nanos: 1_000_000_000,
+    };
+    assert_eq!(
+        refused(writer.ticks(0, time).map(|_| ())),
+        ErrorKind::TimestampRange { interface: 0 }
+    );
+}
