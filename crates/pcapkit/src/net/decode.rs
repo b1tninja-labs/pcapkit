@@ -137,6 +137,9 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     if packet.fragment.is_some_and(|f| f.offset != 0) {
         return;
     }
+    if tcp_options_cut(&packet) {
+        out.flags.insert(Flags::INCOMPLETE_HEADER_CHAIN);
+    }
     transport(out, packet.upper_protocol, packet.payload);
     if verify {
         if packet.segments_left != 0 && out.transport.is_some() {
@@ -153,6 +156,26 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
             }
         });
     }
+}
+
+/// Whether an IPv6 first fragment ends inside the TCP options, so it does not hold the header chain through the
+/// upper-layer header (RFC 7112 5). A short fixed header is the IPv6 decoder's to flag. Lengths are those the
+/// headers state: a short capture is not a short fragment.
+///
+/// TCP and UDP are the only upper layers measured. For any other (`ICMPv6`, ESP, an encapsulated IP packet,
+/// SCTP and the rest), and for whatever follows an authentication header, which the walk does not step over, a
+/// first fragment that cuts the upper-layer header off is not flagged.
+fn tcp_options_cut(packet: &ip6::Packet<'_>) -> bool {
+    let first = packet.fragment.is_some_and(|f| f.offset == 0 && f.more);
+    if !first || packet.upper_protocol != protocol::TCP {
+        return false;
+    }
+    let stated = usize::from(packet.header.payload_length).saturating_sub(packet.extensions.len());
+    // The data offset is in the thirteenth octet (RFC 9293 3.1).
+    packet
+        .payload
+        .get(12)
+        .is_some_and(|&b| stated < usize::from(b >> 4) * 4)
 }
 
 /// Decodes the transport header of a packet that is whole or a first fragment.

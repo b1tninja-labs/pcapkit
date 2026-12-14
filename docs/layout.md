@@ -16,7 +16,7 @@ directory under `crates/`.
 - `pcap/`: classic pcap, read (whole and chunked) and write.
 - `pcapng/`: pcapng blocks and options, read (whole and chunked) and write.
 - `link.rs`: Ethernet frames and VLAN tags.
-- `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, and the layered view from the IP header.
+- `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, the layered view from the IP header, and the fragment overlap tracker.
 - `flow.rs`: one decoded packet per captured packet of either format, the port filter and format conversion.
 - `types.rs`: `Timestamp` and `LinkType`.
 
