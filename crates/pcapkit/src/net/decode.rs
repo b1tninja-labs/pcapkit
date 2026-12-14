@@ -1,0 +1,202 @@
+//! The layered view of one IP packet.
+
+use super::{Error, Flags, csum, ip4, ip6, protocol, tcp, udp};
+
+/// The IP version a caller expects, for example from the link-layer protocol field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpVersion {
+    /// IPv4.
+    V4,
+    /// IPv6.
+    V6,
+}
+
+/// The network layer that was decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network<'a> {
+    /// An IPv4 packet.
+    V4(ip4::Packet<'a>),
+    /// An IPv6 packet.
+    V6(ip6::Packet<'a>),
+    /// An IPv6 packet of which only the fixed header could be decoded.
+    V6Header(ip6::Header),
+}
+
+/// The transport layer that was decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport<'a> {
+    /// A UDP datagram.
+    Udp(udp::Datagram<'a>),
+    /// A TCP segment.
+    Tcp(tcp::Segment<'a>),
+}
+
+/// Everything decoded from one packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layered<'a> {
+    /// The IP layer, unless its header could not be read.
+    pub network: Option<Network<'a>>,
+    /// UDP or TCP, when the packet carries one whose header is present.
+    pub transport: Option<Transport<'a>>,
+    /// The innermost data decoded: the transport payload, else the IP payload, else the input.
+    pub payload: &'a [u8],
+    /// The anomalies of every layer.
+    pub flags: Flags,
+    /// What stopped the decoding early.
+    pub error: Option<Error>,
+}
+
+/// Decodes an IP packet starting at its header. No checksum is verified.
+///
+/// Without a `hint` the version nibble chooses; with one, a different nibble is an error. This
+/// never panics and never fails outright: what could be decoded is returned, and
+/// [`Layered::error`] says why the rest was not.
+#[must_use]
+pub fn decode(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
+    run(bytes, hint, false)
+}
+
+/// Like [`decode`], and also verifies the IPv4 header checksum and the UDP or TCP checksum.
+///
+/// A mismatch sets [`Flags::BAD_CHECKSUM`]. A transport checksum that cannot be checked (a
+/// fragment, a short capture, a routing header with segments left) sets
+/// [`Flags::CHECKSUM_UNVERIFIABLE`].
+#[must_use]
+pub fn decode_verifying(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
+    run(bytes, hint, true)
+}
+
+fn run(bytes: &[u8], hint: Option<IpVersion>, verify: bool) -> Layered<'_> {
+    let mut out = Layered {
+        network: None,
+        transport: None,
+        payload: bytes,
+        flags: Flags::EMPTY,
+        error: None,
+    };
+    let nibble = bytes.first().map_or(0, |b| b >> 4);
+    let version = hint.or(match nibble {
+        4 => Some(IpVersion::V4),
+        6 => Some(IpVersion::V6),
+        _ => None,
+    });
+    match version {
+        Some(IpVersion::V4) => v4(&mut out, bytes, verify),
+        Some(IpVersion::V6) => v6(&mut out, bytes, verify),
+        None => out.error = Some(Error::BadVersion { found: nibble }),
+    }
+    out
+}
+
+fn v4<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
+    let packet = match ip4::parse(bytes) {
+        Ok(packet) => packet,
+        Err(error) => {
+            out.error = Some(error);
+            return;
+        }
+    };
+    out.network = Some(Network::V4(packet));
+    out.payload = packet.payload;
+    out.flags = packet.flags;
+    let header = packet.header;
+    if verify && !header.checksum_ok() {
+        out.flags.insert(Flags::BAD_CHECKSUM);
+    }
+    if packet.fragment.is_some_and(|f| f.offset != 0) {
+        return;
+    }
+    transport(out, header.protocol, packet.payload);
+    if verify {
+        check(out, |transport| match transport {
+            Transport::Udp(u) => {
+                csum::udp_v4(header.src, header.dst, u.raw) != csum::Verdict::Invalid
+            }
+            Transport::Tcp(t) => {
+                csum::verify_transport_v4(header.src, header.dst, protocol::TCP, t.raw)
+            }
+        });
+    }
+}
+
+fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
+    let packet = match ip6::parse(bytes) {
+        Ok(packet) => packet,
+        Err(error) => {
+            out.error = Some(error);
+            if let Ok((header, rest)) = ip6::parse_header(bytes) {
+                out.network = Some(Network::V6Header(header));
+                out.payload = rest;
+            }
+            return;
+        }
+    };
+    out.network = Some(Network::V6(packet));
+    out.payload = packet.payload;
+    out.flags = packet.flags;
+    if packet.fragment.is_some_and(|f| f.offset != 0) {
+        return;
+    }
+    transport(out, packet.upper_protocol, packet.payload);
+    if verify {
+        if packet.segments_left != 0 && out.transport.is_some() {
+            out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
+            return;
+        }
+        let header = packet.header;
+        check(out, |transport| match transport {
+            Transport::Udp(u) => {
+                csum::udp_v6(header.src, header.dst, u.raw) == csum::Verdict::Valid
+            }
+            Transport::Tcp(t) => {
+                csum::verify_transport_v6(header.src, header.dst, protocol::TCP, t.raw)
+            }
+        });
+    }
+}
+
+/// Decodes the transport header of a packet that is whole or a first fragment.
+fn transport<'a>(out: &mut Layered<'a>, number: u8, segment: &'a [u8]) {
+    let first_fragment = out.flags.contains(Flags::FRAGMENT);
+    let parsed = match number {
+        protocol::UDP => udp::parse(segment).map(|mut u| {
+            // Over a complete IP payload an over-long UDP Length is wrong, not a short capture.
+            if u.flags.contains(Flags::TRUNCATED)
+                && !first_fragment
+                && !out.flags.contains(Flags::TRUNCATED)
+            {
+                u.flags.remove(Flags::TRUNCATED);
+                u.flags.insert(Flags::BAD_LENGTH);
+            }
+            (u.payload, u.flags, Transport::Udp(u))
+        }),
+        protocol::TCP => tcp::parse(segment).map(|t| (t.payload, t.flags, Transport::Tcp(t))),
+        _ => return,
+    };
+    match parsed {
+        Ok((payload, flags, decoded)) => {
+            out.payload = payload;
+            out.flags.insert(flags);
+            out.transport = Some(decoded);
+            if first_fragment {
+                out.flags.insert(Flags::INCOMPLETE);
+            }
+        }
+        Err(error) => out.error = Some(error),
+    }
+}
+
+/// Applies a transport checksum test where the whole segment is there to be tested.
+fn check(out: &mut Layered<'_>, matches: impl FnOnce(&Transport<'_>) -> bool) {
+    let Some(transport) = &out.transport else {
+        return;
+    };
+    if out.flags.contains(Flags::FRAGMENT)
+        || out.flags.contains(Flags::TRUNCATED)
+        || out.flags.contains(Flags::BAD_LENGTH)
+    {
+        out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
+    } else if !matches(transport) {
+        out.flags.insert(Flags::BAD_CHECKSUM);
+    }
+}

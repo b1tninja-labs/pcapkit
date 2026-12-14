@@ -1,1 +1,238 @@
-//! Placeholder: owned by the net work item.
+//! The IPv4 header (RFC 791 3.1) and fragment recognition.
+
+use super::{Error, Flags, Fragment, FragmentSpan, Layer, array, be16, next_option, protocol};
+use super::{csum, tcp, udp};
+
+/// Length of a header without options: an IHL of five.
+pub const MIN_HEADER_LEN: usize = 20;
+
+/// Largest header: an IHL of fifteen.
+pub const MAX_HEADER_LEN: usize = 60;
+
+/// Largest datagram a total-length field can describe.
+pub const MAX_DATAGRAM_LEN: u32 = 65_535;
+
+/// The fields of an IPv4 header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header<'a> {
+    /// The whole header, options included.
+    pub raw: &'a [u8],
+    /// The type-of-service octet.
+    pub tos: u8,
+    /// Length of the datagram as stated, header included.
+    pub total_length: u16,
+    /// The identification field; meaningless when [`Header::is_atomic`].
+    pub identification: u16,
+    /// The reserved flag bit, which should be zero.
+    pub reserved_flag: bool,
+    /// Don't fragment.
+    pub dont_fragment: bool,
+    /// More fragments follow.
+    pub more_fragments: bool,
+    /// Fragment offset in units of eight octets.
+    pub fragment_offset: u16,
+    /// Time to live.
+    pub ttl: u8,
+    /// Protocol of the payload.
+    pub protocol: u8,
+    /// Header checksum as transmitted.
+    pub checksum: u16,
+    /// Source address.
+    pub src: [u8; 4],
+    /// Destination address.
+    pub dst: [u8; 4],
+}
+
+impl<'a> Header<'a> {
+    /// The options area: everything after the fixed twenty octets.
+    #[must_use]
+    pub fn options_area(&self) -> &'a [u8] {
+        &self.raw[MIN_HEADER_LEN..]
+    }
+
+    /// The options in order, without end and no-operation. The walk stops at a malformed one.
+    #[must_use]
+    pub fn options(&self) -> Options<'a> {
+        Options {
+            rest: self.options_area(),
+        }
+    }
+
+    /// Whether the datagram is atomic (RFC 6864 4): not a fragment and never to be fragmented.
+    #[must_use]
+    pub const fn is_atomic(&self) -> bool {
+        self.dont_fragment && !self.more_fragments && self.fragment_offset == 0
+    }
+
+    /// Whether the header checksum matches.
+    #[must_use]
+    pub fn checksum_ok(&self) -> bool {
+        csum::verify(self.raw)
+    }
+}
+
+/// One IPv4 option other than end and no-operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpOption<'a> {
+    /// The option-type octet.
+    pub kind: u8,
+    /// The octets after type and length.
+    pub data: &'a [u8],
+}
+
+/// Iterator over the options of a header.
+#[derive(Clone, Debug)]
+pub struct Options<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for Options<'a> {
+    type Item = IpOption<'a>;
+
+    fn next(&mut self) -> Option<IpOption<'a>> {
+        next_option(&mut self.rest, &mut Flags::default())
+            .map(|(kind, data)| IpOption { kind, data })
+    }
+}
+
+/// A decoded IPv4 packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Packet<'a> {
+    /// The header.
+    pub header: Header<'a>,
+    /// The octets after the header, up to the total length or the end of the input.
+    pub payload: &'a [u8],
+    /// Set when the offset is not zero or more fragments follow.
+    pub fragment: Option<Fragment>,
+    /// Anomalies of this layer.
+    pub flags: Flags,
+}
+
+impl Packet<'_> {
+    /// What identifies the datagram a fragment belongs to (RFC 791 3.2): source, destination,
+    /// protocol and identification.
+    #[must_use]
+    pub fn fragment_key(&self) -> Option<([u8; 4], [u8; 4], u8, u16)> {
+        let h = &self.header;
+        self.fragment
+            .map(|_| (h.src, h.dst, h.protocol, h.identification))
+    }
+
+    /// The octets of the original payload this fragment states it carries.
+    #[must_use]
+    pub fn fragment_span(&self) -> Option<FragmentSpan> {
+        let stated = usize::from(self.header.total_length) - self.header.raw.len();
+        self.fragment.map(|f| FragmentSpan {
+            start: f.byte_offset(),
+            len: u32::try_from(stated).unwrap_or(u32::MAX),
+        })
+    }
+}
+
+/// Decodes the IPv4 packet at the start of `bytes`.
+///
+/// Octets after the total length (link-layer padding) are not part of the packet. The header
+/// checksum is not checked here: see [`Header::checksum_ok`].
+///
+/// # Errors
+///
+/// Fails when the header is cut short, the version is not 4, the IHL is below five, or the total
+/// length is below the header length.
+pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
+    let truncated = |need| Error::Truncated {
+        layer: Layer::Ip4,
+        need,
+        have: bytes.len(),
+    };
+    let Some(&first) = bytes.first() else {
+        return Err(truncated(MIN_HEADER_LEN));
+    };
+    if first >> 4 != 4 {
+        return Err(Error::BadVersion { found: first >> 4 });
+    }
+    let header_len = usize::from(first & 0x0f) * 4;
+    if header_len < MIN_HEADER_LEN {
+        return Err(Error::BadHeaderLength {
+            layer: Layer::Ip4,
+            value: header_len,
+        });
+    }
+    if bytes.len() < header_len {
+        return Err(truncated(header_len));
+    }
+    let total_length = be16(bytes, 2);
+    let total = usize::from(total_length);
+    if total < header_len {
+        return Err(Error::BadLength {
+            layer: Layer::Ip4,
+            value: total,
+        });
+    }
+    let word = be16(bytes, 6);
+    let header = Header {
+        raw: &bytes[..header_len],
+        tos: bytes[1],
+        total_length,
+        identification: be16(bytes, 4),
+        reserved_flag: word & 0x8000 != 0,
+        dont_fragment: word & 0x4000 != 0,
+        more_fragments: word & 0x2000 != 0,
+        fragment_offset: word & 0x1fff,
+        ttl: bytes[8],
+        protocol: bytes[9],
+        checksum: be16(bytes, 10),
+        src: array(bytes, 12),
+        dst: array(bytes, 16),
+    };
+
+    let mut flags = Flags::EMPTY;
+    if total > bytes.len() {
+        flags.insert(Flags::TRUNCATED);
+    }
+    if header.reserved_flag {
+        flags.insert(Flags::RESERVED_BITS);
+    }
+    let mut options = header.options_area();
+    while next_option(&mut options, &mut flags).is_some() {}
+
+    let fragment = (header.more_fragments || header.fragment_offset != 0).then(|| Fragment {
+        id: u32::from(header.identification),
+        offset: header.fragment_offset,
+        more: header.more_fragments,
+    });
+    if let Some(fragment) = fragment {
+        flags.insert(fragment_flags(&header, fragment, total - header_len));
+    }
+
+    Ok(Packet {
+        header,
+        payload: &bytes[header_len..total.min(bytes.len())],
+        fragment,
+        flags,
+    })
+}
+
+/// The fragment anomalies, from the lengths the header states.
+fn fragment_flags(header: &Header<'_>, fragment: Fragment, data_len: usize) -> Flags {
+    let mut flags = Flags::FRAGMENT;
+    if fragment.more && data_len % 8 != 0 {
+        flags.insert(Flags::MISALIGNED_FRAGMENT);
+    }
+    let end = fragment.byte_offset() as usize + data_len + header.raw.len();
+    if end > MAX_DATAGRAM_LEN as usize {
+        flags.insert(Flags::FRAGMENT_OVERFLOW);
+    }
+    // RFC 1858 3 and RFC 3128 3.
+    let minimum = match header.protocol {
+        protocol::TCP => tcp::MIN_HEADER_LEN,
+        protocol::UDP => udp::HEADER_LEN,
+        _ => 0,
+    };
+    if fragment.offset == 0 && data_len < minimum {
+        flags.insert(Flags::TINY_FRAGMENT);
+    }
+    if fragment.offset == 1 && header.protocol == protocol::TCP {
+        flags.insert(Flags::TCP_FRAGMENT_OFFSET_ONE);
+    }
+    flags
+}
