@@ -60,7 +60,12 @@ pub fn decode(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
 ///
 /// A mismatch sets [`Flags::BAD_CHECKSUM`]. A transport checksum that cannot be checked (a
 /// fragment, a short capture, a routing header whose final destination is not known, see
-/// [`ip6::FinalDestination`]) sets [`Flags::CHECKSUM_UNVERIFIABLE`].
+/// [`ip6::FinalDestination`], or a Home Address option that cannot be read, see
+/// [`ip6::Packet::upper_layer_source`]) sets [`Flags::CHECKSUM_UNVERIFIABLE`].
+///
+/// An IPv4 packet with a source route still being followed is checked against the addresses of its
+/// header; a mismatch there sets [`Flags::CHECKSUM_UNVERIFIABLE`], because no document read for
+/// this crate says which destination its pseudo-header takes.
 #[must_use]
 pub fn decode_verifying(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
     run(bytes, hint, true)
@@ -108,7 +113,8 @@ fn v4<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     }
     transport(out, header.protocol, packet.payload);
     if verify {
-        check(out, |transport| match transport {
+        let conclusive = !header.has_unfinished_source_route();
+        check(out, conclusive, |transport| match transport {
             Transport::Udp(u) => {
                 csum::udp_v4(header.src, header.dst, u.raw) != csum::Verdict::Invalid
             }
@@ -142,7 +148,10 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     }
     transport(out, packet.upper_protocol, packet.payload);
     if verify && out.transport.is_some() {
-        let src = packet.header.src;
+        let Some(src) = packet.upper_layer_source() else {
+            out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
+            return;
+        };
         let (dst, conclusive) = match packet.final_destination() {
             ip6::FinalDestination::Address(dst) => (dst, true),
             ip6::FinalDestination::LastSegment(dst) => (dst, false),
@@ -151,16 +160,12 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
                 return;
             }
         };
-        check(out, |transport| match transport {
+        // A zero UDP checksum is wrong whatever the destination is.
+        let zero = matches!(&out.transport, Some(Transport::Udp(u)) if u.checksum == 0);
+        check(out, conclusive || zero, |transport| match transport {
             Transport::Udp(u) => csum::udp_v6(src, dst, u.raw) == csum::Verdict::Valid,
             Transport::Tcp(t) => csum::verify_transport_v6(src, dst, protocol::TCP, t.raw),
         });
-        // A zero UDP checksum is wrong whatever the destination is.
-        let zero = matches!(&out.transport, Some(Transport::Udp(u)) if u.checksum == 0);
-        if !conclusive && !zero && out.flags.contains(Flags::BAD_CHECKSUM) {
-            out.flags.remove(Flags::BAD_CHECKSUM);
-            out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
-        }
     }
 }
 
@@ -215,8 +220,9 @@ fn transport<'a>(out: &mut Layered<'a>, number: u8, segment: &'a [u8]) {
     }
 }
 
-/// Applies a transport checksum test where the whole segment is there to be tested.
-fn check(out: &mut Layered<'_>, matches: impl FnOnce(&Transport<'_>) -> bool) {
+/// Applies a transport checksum test where the whole segment is there to be tested. `conclusive` says that the
+/// pseudo-header is known, so that a mismatch proves the checksum bad.
+fn check(out: &mut Layered<'_>, conclusive: bool, matches: impl FnOnce(&Transport<'_>) -> bool) {
     let Some(transport) = &out.transport else {
         return;
     };
@@ -226,6 +232,10 @@ fn check(out: &mut Layered<'_>, matches: impl FnOnce(&Transport<'_>) -> bool) {
     {
         out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
     } else if !matches(transport) {
-        out.flags.insert(Flags::BAD_CHECKSUM);
+        out.flags.insert(if conclusive {
+            Flags::BAD_CHECKSUM
+        } else {
+            Flags::CHECKSUM_UNVERIFIABLE
+        });
     }
 }

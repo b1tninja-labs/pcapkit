@@ -142,6 +142,36 @@ impl<'a> Layers<'a> {
     }
 }
 
+/// What follows the link header, with the frame check sequence set apart.
+pub(crate) struct Split<'a> {
+    pub(crate) body: &'a [u8],
+    pub(crate) fcs: &'a [u8],
+    /// The stated frame check sequence is longer than what follows the link header.
+    pub(crate) overrun: bool,
+}
+
+/// Takes the frame check sequence from what follows the link header, or from the whole packet when no header was
+/// read. [`crate::flow`] shares this, so both views agree on where a frame's data ends.
+pub(crate) fn split<'a>(
+    link: Option<Link<'a>>,
+    data: &'a [u8],
+    original_len: u32,
+    fcs_len: usize,
+) -> Split<'a> {
+    let after_header = match link {
+        Some(Link::Ethernet(frame)) => frame.data,
+        _ => data,
+    };
+    let original = usize::try_from(original_len).unwrap_or(usize::MAX);
+    let missing = original.saturating_sub(data.len());
+    let (body, fcs) = link::split_fcs(after_header, fcs_len, missing);
+    Split {
+        body,
+        fcs,
+        overrun: fcs_len.saturating_sub(missing) > after_header.len(),
+    }
+}
+
 /// Decodes every layer of a captured packet, verifying checksums.
 #[must_use]
 pub fn layers(captured: Captured<'_>) -> Layers<'_> {
@@ -167,13 +197,8 @@ pub fn layers(captured: Captured<'_>) -> Layers<'_> {
             None
         }
     };
-    // What the frame check sequence may be taken from: everything after the link header.
-    let after_header = match link {
-        Some(Link::Ethernet(frame)) => frame.data,
-        _ => data,
-    };
-    anomalies.fcs_overrun = fcs_len.saturating_sub(missing) > after_header.len();
-    let (body, fcs) = link::split_fcs(after_header, fcs_len, missing);
+    let Split { body, fcs, overrun } = split(link, data, original_len, fcs_len);
+    anomalies.fcs_overrun = overrun;
 
     let mut payload = body;
     let mut ip = None;

@@ -3,7 +3,9 @@
 //! extracting fixtures; and conversion between the formats.
 //!
 //! Nothing is reassembled and nothing is sorted: packets come in file order, and a time that runs backwards is
-//! flagged. A fragment that overlaps an earlier one seen on the same interface and VLANs is flagged by an
+//! flagged. The frame check sequence a file states (pcap header; pcapng `epb_flags`, else the interface's
+//! `if_fcslen`) is set apart in [`Packet::fcs`], as [`crate::decode::layers`] does, so it is never read as data.
+//! A fragment that overlaps an earlier one seen on the same interface and VLANs is flagged by an
 //! [`OverlapTracker`], whose caps and limits apply.
 //!
 //! ```
@@ -28,6 +30,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::IpAddr;
 
+use crate::decode::split;
 use crate::link::{self, Link, MacAddr};
 use crate::net::overlap::{OverlapTracker, Scope};
 use crate::net::{self, IpVersion, Layered, Network, Transport, protocol, tcp, udp};
@@ -153,6 +156,8 @@ pub struct Anomalies {
     pub cut_short: bool,
     /// The record's sub-second field is a second or more, so there is no time (lenient reading of pcap).
     pub bad_timestamp: bool,
+    /// The stated frame check sequence is longer than what follows the link header.
+    pub fcs_overrun: bool,
     /// The time is before that of an earlier packet in the file.
     pub time_backwards: bool,
 }
@@ -180,6 +185,10 @@ impl fmt::Display for Anomalies {
             (self.cut_short, "cut short"),
             (self.bad_timestamp, "bad timestamp"),
             (self.time_backwards, "time runs backwards"),
+            (
+                self.fcs_overrun,
+                "frame check sequence longer than the frame",
+            ),
         ] {
             if set {
                 item(f, format_args!("{name}"))?;
@@ -224,10 +233,12 @@ pub struct Packet<'a> {
     pub link_type: LinkType,
     /// The length of the packet on the wire. `data` may be shorter.
     pub original_len: u32,
-    /// The captured octets.
+    /// The captured octets, frame check sequence included.
     pub data: &'a [u8],
-    /// The link layer, unless it could not be read.
+    /// The link layer, unless it could not be read. The data of a frame keeps the frame check sequence.
     pub link: Option<Link<'a>>,
+    /// The captured octets of the frame check sequence, when there are any. They are not part of `ip` or `payload`.
+    pub fcs: Option<&'a [u8]>,
     /// The network and transport layers of an IP packet.
     pub ip: Option<Layered<'a>>,
     /// The sender, for an IP packet.
@@ -237,7 +248,7 @@ pub struct Packet<'a> {
     /// What the packet carries.
     pub protocol: Protocol,
     /// The innermost data reached: the UDP or TCP payload, else the IP payload, else the data of the link frame,
-    /// else the captured octets.
+    /// else the captured octets; never the frame check sequence.
     pub payload: &'a [u8],
     /// Everything odd about the packet.
     pub anomalies: Anomalies,
@@ -319,6 +330,8 @@ struct Raw<'a> {
     link_type: LinkType,
     original_len: u32,
     data: &'a [u8],
+    /// Octets of frame check sequence at the end of the original packet, zero when none is stated.
+    fcs_len: usize,
     anomalies: Anomalies,
 }
 
@@ -328,6 +341,9 @@ enum Source<'a> {
     Pcapng {
         reader: pcapng::Reader<'a>,
         sections: u64,
+        /// What `if_fcslen` states for each interface of the current section, by interface id. The reader caps the
+        /// interfaces of a section.
+        fcs_lens: Vec<Option<usize>>,
     },
 }
 
@@ -336,6 +352,10 @@ impl<'a> Source<'a> {
         match self {
             Self::Pcap(reader) => {
                 let link_type = reader.header().link_type();
+                let fcs_len = reader
+                    .header()
+                    .fcs_len_words()
+                    .map_or(0, |words| usize::from(words) * 2);
                 Some(match reader.next()? {
                     Ok(record) => Ok(Raw {
                         time: record.timestamp,
@@ -344,6 +364,7 @@ impl<'a> Source<'a> {
                         link_type,
                         original_len: record.original_len,
                         data: record.data,
+                        fcs_len,
                         anomalies: Anomalies {
                             exceeds_original: record.flags.exceeds_original,
                             exceeds_snaplen: record.flags.exceeds_snaplen,
@@ -355,20 +376,34 @@ impl<'a> Source<'a> {
                     Err(error) => Err(Error::Pcap(error)),
                 })
             }
-            Self::Pcapng { reader, sections } => loop {
+            Self::Pcapng {
+                reader,
+                sections,
+                fcs_lens,
+            } => loop {
                 let block = match reader.next_block()? {
                     Ok(block) => block,
                     Err(error) => return Some(Err(Error::Pcapng(error))),
                 };
                 if let pcapng::Block::SectionHeader(_) = block {
                     *sections += 1;
+                    fcs_lens.clear();
+                    continue;
+                }
+                if let pcapng::Block::InterfaceDescription(interface) = block {
+                    fcs_lens.push(interface.fcs_len());
                     continue;
                 }
                 let Some(packet) = block.packet() else {
                     continue;
                 };
                 let mut anomalies = Anomalies::default();
+                // The packet's own `epb_flags` overrides its interface.
+                let mut fcs_len = usize::try_from(packet.interface)
+                    .ok()
+                    .and_then(|id| fcs_lens.get(id).copied().flatten());
                 if let Some(timed) = block.timestamped() {
+                    fcs_len = timed.fcs_len().or(fcs_len);
                     anomalies.exceeds_original = timed.exceeds_original;
                     anomalies.exceeds_snaplen = timed.exceeds_snaplen;
                     anomalies.cut_short = timed.cut_short;
@@ -383,6 +418,7 @@ impl<'a> Source<'a> {
                     link_type: packet.link_type,
                     original_len: packet.original_len,
                     data: packet.data,
+                    fcs_len: fcs_len.unwrap_or(0),
                     anomalies,
                 }));
             },
@@ -461,17 +497,18 @@ fn decode<'a>(index: u64, raw: &Raw<'a>) -> Packet<'a> {
             None
         }
     };
-    let mut payload = raw.data;
+    let split = split(link, raw.data, raw.original_len, raw.fcs_len);
+    anomalies.fcs_overrun = split.overrun;
+    let mut payload = split.body;
     let mut ip = None;
     if let Some(Link::Ethernet(frame)) = link {
-        payload = frame.data;
         let version = match frame.protocol {
             link::Protocol::Ipv4 => Some(IpVersion::V4),
             link::Protocol::Ipv6 => Some(IpVersion::V6),
             link::Protocol::Unsupported(_) => None,
         };
         if let Some(version) = version {
-            let layered = net::decode(frame.data, Some(version));
+            let layered = net::decode(split.body, Some(version));
             payload = layered.payload;
             anomalies.net = layered.flags;
             anomalies.net_error = layered.error;
@@ -488,6 +525,7 @@ fn decode<'a>(index: u64, raw: &Raw<'a>) -> Packet<'a> {
         original_len: raw.original_len,
         data: raw.data,
         link,
+        fcs: (!split.fcs.is_empty()).then_some(split.fcs),
         ip,
         source,
         destination,
@@ -562,6 +600,7 @@ fn reader(input: &[u8], strict: bool) -> Result<Packets<'_>, Error> {
         Format::Pcapng => Source::Pcapng {
             reader: pcapng::Reader::new(input).strictness(strict),
             sections: 0,
+            fcs_lens: Vec::new(),
         },
     };
     Ok(Packets {

@@ -19,6 +19,9 @@ const FRAGMENT_HEADER_LEN: usize = 8;
 
 const MAX_FLOW_LABEL: u32 = 0x000f_ffff;
 
+/// The Home Address destination option (RFC 6275 6.3).
+const OPT_HOME_ADDRESS: u8 = 0xc9;
+
 /// The fields of the fixed header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -294,6 +297,35 @@ impl<'a> Packet<'a> {
             })
     }
 
+    /// The source address the upper-layer checksum uses: `header.src`, or the address of a Home
+    /// Address destination option (RFC 6275 11.3.1 and 6.3). `None` when it cannot be read: the
+    /// option is not sixteen octets, is there more than once, or a destination options header
+    /// holds an option that overruns it and so may hide one.
+    #[must_use]
+    pub fn upper_layer_source(&self) -> Option<[u8; 16]> {
+        let mut home = None;
+        let destination_options = self
+            .extension_headers()
+            .filter(|ext| ext.kind == protocol::DESTINATION_OPTIONS);
+        for ext in destination_options {
+            let mut rest = &ext.data[2..];
+            let mut flags = Flags::default();
+            while let Some(option) = next_tlv(&mut rest, &mut flags) {
+                if option.kind != OPT_HOME_ADDRESS {
+                    continue;
+                }
+                let address = <[u8; 16]>::try_from(option.data).ok()?;
+                if home.replace(address).is_some() {
+                    return None;
+                }
+            }
+            if flags.contains(Flags::OPTION_OVERRUN) {
+                return None;
+            }
+        }
+        Some(home.unwrap_or(self.header.src))
+    }
+
     /// What identifies the datagram a fragment belongs to (RFC 8200 4.5): source, destination and
     /// identification. `None` for a packet that is not a fragment.
     #[must_use]
@@ -307,11 +339,13 @@ impl<'a> Packet<'a> {
     #[must_use]
     pub fn fragment_span(&self) -> Option<FragmentSpan> {
         let fragment = self.fragment.filter(|f| !f.is_atomic())?;
-        let mut before = 0;
+        // The data starts after the header `fragment` came from: the last non-atomic one, as atomic fragment
+        // headers ahead of it or after it cut nothing up.
+        let (mut walked, mut before) = (0, 0);
         for ext in self.extension_headers() {
-            before += ext.data.len();
-            if ext.kind == protocol::IPV6_FRAGMENT {
-                break;
+            walked += ext.data.len();
+            if ext.kind == protocol::IPV6_FRAGMENT && !fragment_of(ext.data).is_atomic() {
+                before = walked;
             }
         }
         let len = usize::from(self.header.payload_length).saturating_sub(before);
@@ -362,6 +396,16 @@ fn rpl_destination(data: &[u8], mut dst: [u8; 16]) -> Option<[u8; 16]> {
     Some(dst)
 }
 
+/// The fields of a fragment header (RFC 8200 4.5). `data` is the whole header.
+fn fragment_of(data: &[u8]) -> Fragment {
+    let word = be16(data, 2);
+    Fragment {
+        id: be32(data, 4),
+        offset: word >> 3,
+        more: word & 1 != 0,
+    }
+}
+
 /// What the walk has seen so far.
 #[derive(Default)]
 struct Walk {
@@ -409,11 +453,7 @@ impl Walk {
     /// `stated` the payload length of the packet.
     fn fragment(&mut self, data: &[u8], before: usize, stated: usize) {
         let word = be16(data, 2);
-        let fragment = Fragment {
-            id: be32(data, 4),
-            offset: word >> 3,
-            more: word & 1 != 0,
-        };
+        let fragment = fragment_of(data);
         if data[1] != 0 || word & 0b110 != 0 {
             self.flags.insert(Flags::RESERVED_BITS);
         }

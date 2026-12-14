@@ -16,6 +16,10 @@ pub const MAX_DATAGRAM_LEN: u32 = 65_535;
 
 const MAX_FRAGMENT_OFFSET: u16 = 0x1fff;
 
+/// Loose and strict source route options (RFC 791 3.1).
+const OPT_LSRR: u8 = 131;
+const OPT_SSRR: u8 = 137;
+
 /// The fields of an IPv4 header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header<'a> {
@@ -113,6 +117,21 @@ impl<'a> Header<'a> {
         Options {
             rest: self.options_area(),
         }
+    }
+
+    /// Whether a loose or strict source route option has addresses still to visit: its pointer is
+    /// not greater than its length (RFC 791 3.1), so `dst` is only the next of them. An option too
+    /// short to hold a pointer counts.
+    #[must_use]
+    pub fn has_unfinished_source_route(&self) -> bool {
+        self.options().any(|option| {
+            matches!(option.kind, OPT_LSRR | OPT_SSRR)
+                && option
+                    .data
+                    .first()
+                    // The option length counts the type and length octets, which `data` lacks.
+                    .is_none_or(|&pointer| usize::from(pointer) <= option.data.len() + 2)
+        })
     }
 
     /// Whether the datagram is atomic (RFC 6864 4): not a fragment and never to be fragmented.
