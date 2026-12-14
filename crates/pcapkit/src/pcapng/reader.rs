@@ -1,7 +1,8 @@
 use super::{
-    BLOCK_ENHANCED_PACKET, BLOCK_INTERFACE_DESCRIPTION, BLOCK_SECTION_HEADER, BLOCK_SIMPLE_PACKET,
-    BYTE_ORDER_MAGIC, Endian, Error, ErrorKind, Limits, OPT_IF_TSOFFSET, OPT_IF_TSRESOL, Options,
-    Resolution, VERSION_MAJOR, VERSION_MINOR, array, padded,
+    BLOCK_ENHANCED_PACKET, BLOCK_INTERFACE_DESCRIPTION, BLOCK_OBSOLETE_PACKET,
+    BLOCK_SECTION_HEADER, BLOCK_SIMPLE_PACKET, BYTE_ORDER_MAGIC, Endian, Error, ErrorKind, Limits,
+    OPT_IF_TSOFFSET, OPT_IF_TSRESOL, Options, Resolution, VERSION_MAJOR, VERSION_MINOR, array,
+    padded,
 };
 use crate::{LinkType, Timestamp};
 
@@ -17,6 +18,8 @@ pub enum Block<'a> {
     EnhancedPacket(EnhancedPacket<'a>),
     /// A Simple Packet Block (4.4).
     SimplePacket(SimplePacket<'a>),
+    /// An obsolete Packet Block (Appendix A), found in old files.
+    ObsoletePacket(ObsoletePacket<'a>),
     /// Any other block, and every block of a section whose version is not supported (3.4).
     Unknown {
         /// The Block Type.
@@ -81,7 +84,11 @@ pub struct EnhancedPacket<'a> {
     pub exceeds_original: bool,
     /// The captured length is above the interface's `SnapLen`. Only a lenient reader yields such a packet.
     pub exceeds_snaplen: bool,
-    /// Packet Data, Captured Packet Length octets, without padding.
+    /// The captured length is above what the block holds. Only a lenient reader yields such a
+    /// packet: `data` is then everything after the fixed fields, any padding and options included
+    /// (they cannot be told apart), and `options` is empty.
+    pub cut_short: bool,
+    /// Packet Data, Captured Packet Length octets, without padding, unless `cut_short`.
     pub data: &'a [u8],
     /// The block's options.
     pub options: Options<'a>,
@@ -94,11 +101,26 @@ pub struct SimplePacket<'a> {
     pub link_type: LinkType,
     /// Original Packet Length.
     pub original_len: u32,
-    /// Packet Data: the smaller of `SnapLen` and the original length, without padding.
+    /// Packet Data: the smaller of `SnapLen` and the original length, without padding, unless
+    /// `cut_short`.
     pub data: &'a [u8],
+    /// The block holds less than that length. Only a lenient reader yields such a packet: `data`
+    /// is then the rest of the block.
+    pub cut_short: bool,
 }
 
-/// A packet from either packet block.
+/// The fields of an obsolete Packet Block (Appendix A): those of an Enhanced Packet Block, with a
+/// 16-bit Interface ID and a drop counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObsoletePacket<'a> {
+    /// Drops Count: packets lost before this one, `0xFFFF` when not known.
+    pub drops_count: u16,
+    /// The other fields. The options of this block are `pack_flags` and `pack_hash`, which have
+    /// the codes of `epb_flags` and `epb_hash`.
+    pub packet: EnhancedPacket<'a>,
+}
+
+/// A packet from any of the packet blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketRef<'a> {
     /// Interface ID within the current section.
@@ -114,17 +136,31 @@ pub struct PacketRef<'a> {
 }
 
 impl<'a> Block<'a> {
+    /// The packet in this block, if it is a packet block with a timestamp: an Enhanced Packet
+    /// Block or an obsolete Packet Block.
+    #[must_use]
+    pub fn timestamped(&self) -> Option<EnhancedPacket<'a>> {
+        match *self {
+            Self::EnhancedPacket(packet) | Self::ObsoletePacket(ObsoletePacket { packet, .. }) => {
+                Some(packet)
+            }
+            _ => None,
+        }
+    }
+
     /// The packet in this block, if it is a packet block.
     #[must_use]
     pub fn packet(&self) -> Option<PacketRef<'a>> {
         match *self {
-            Self::EnhancedPacket(p) => Some(PacketRef {
-                interface: p.interface,
-                link_type: p.link_type,
-                timestamp: Some(p.timestamp),
-                original_len: p.original_len,
-                data: p.data,
-            }),
+            Self::EnhancedPacket(p) | Self::ObsoletePacket(ObsoletePacket { packet: p, .. }) => {
+                Some(PacketRef {
+                    interface: p.interface,
+                    link_type: p.link_type,
+                    timestamp: Some(p.timestamp),
+                    original_len: p.original_len,
+                    data: p.data,
+                })
+            }
             Self::SimplePacket(p) => Some(PacketRef {
                 interface: 0,
                 link_type: p.link_type,
@@ -305,6 +341,7 @@ impl State {
                 BLOCK_INTERFACE_DESCRIPTION if supported => self.interface(body, endian, length)?,
                 BLOCK_ENHANCED_PACKET if supported => self.enhanced_packet(body, endian, length)?,
                 BLOCK_SIMPLE_PACKET if supported => self.simple_packet(body, endian, length)?,
+                BLOCK_OBSOLETE_PACKET if supported => self.obsolete_packet(body, endian, length)?,
                 _ => Block::Unknown { kind, body, endian },
             }
         };
@@ -403,12 +440,40 @@ impl State {
         endian: Endian,
         length: u32,
     ) -> Result<Block<'a>, ErrorKind> {
+        let id = array(body, 0).ok_or(ErrorKind::BadBlockLength { length })?;
+        let packet = self.packet_fields(endian.u32(id), body, endian, length)?;
+        Ok(Block::EnhancedPacket(packet))
+    }
+
+    fn obsolete_packet<'a>(
+        &self,
+        body: &'a [u8],
+        endian: Endian,
+        length: u32,
+    ) -> Result<Block<'a>, ErrorKind> {
+        let short = ErrorKind::BadBlockLength { length };
+        let id = endian.u16(array(body, 0).ok_or(short)?);
+        let drops_count = endian.u16(array(body, 2).ok_or(short)?);
+        let packet = self.packet_fields(u32::from(id), body, endian, length)?;
+        Ok(Block::ObsoletePacket(ObsoletePacket {
+            drops_count,
+            packet,
+        }))
+    }
+
+    /// The fields after the first four octets, which the two packet blocks with timestamps share.
+    fn packet_fields<'a>(
+        &self,
+        id: u32,
+        body: &'a [u8],
+        endian: Endian,
+        length: u32,
+    ) -> Result<EnhancedPacket<'a>, ErrorKind> {
         let word = |at| {
             array(body, at)
                 .map(|b| endian.u32(b))
                 .ok_or(ErrorKind::BadBlockLength { length })
         };
-        let id = word(0)?;
         let ticks = (u64::from(word(4)?) << 32) | u64::from(word(8)?);
         let captured = word(12)?;
         let original_len = word(16)?;
@@ -420,9 +485,15 @@ impl State {
             room: u32::try_from(rest.len()).unwrap_or(u32::MAX),
         };
         let len = usize::try_from(captured).map_err(|_| bad)?;
-        let data = rest.get(..len).ok_or(bad)?;
-        let after = padded(len).and_then(|n| rest.get(n..)).ok_or(bad)?;
-        let options = Options::parse(after, endian, self.limits.max_options)?;
+        let (data, options, cut_short) = match rest.get(..len) {
+            Some(data) => {
+                let after = padded(len).and_then(|n| rest.get(n..)).ok_or(bad)?;
+                let options = Options::parse(after, endian, self.limits.max_options)?;
+                (data, options, false)
+            }
+            None if !self.strict => (rest, Options::empty(endian), true),
+            None => return Err(bad),
+        };
 
         let exceeds_original = captured > original_len;
         let exceeds_snaplen = interface.snaplen != 0 && captured > interface.snaplen;
@@ -450,7 +521,7 @@ impl State {
             } else {
                 ErrorKind::TimestampRange { interface: id }
             })?;
-        Ok(Block::EnhancedPacket(EnhancedPacket {
+        Ok(EnhancedPacket {
             interface: id,
             link_type: interface.link_type,
             ticks,
@@ -458,9 +529,10 @@ impl State {
             original_len,
             exceeds_original,
             exceeds_snaplen,
+            cut_short,
             data,
             options,
-        }))
+        })
     }
 
     fn simple_packet<'a>(
@@ -482,13 +554,15 @@ impl State {
         };
         // The block has no options, so the padded data is exactly the rest of the body.
         let len = usize::try_from(captured).map_err(|_| bad)?;
-        if padded(len) != Some(rest.len()) {
+        let cut_short = !self.strict && len > rest.len();
+        if !cut_short && padded(len) != Some(rest.len()) {
             return Err(bad);
         }
         Ok(Block::SimplePacket(SimplePacket {
             link_type: interface.link_type,
             original_len,
-            data: &rest[..len],
+            data: rest.get(..len).unwrap_or(rest),
+            cut_short,
         }))
     }
 
@@ -560,9 +634,10 @@ fn time_options(options: &Options<'_>) -> Result<(Resolution, i64), ErrorKind> {
 /// As an iterator it yields each block, then at most one error, then nothing. It keeps no copy of
 /// the input, only the current section's interface table.
 ///
-/// Reading is strict: an Enhanced Packet Block whose captured length is above its original length
-/// or above its interface's `SnapLen` is an error. A [`lenient`](Self::lenient) reader yields the
-/// packet and says so in [`EnhancedPacket::exceeds_original`] and
+/// Reading is strict: a packet block whose captured length is above what the block holds, above its
+/// original length or above its interface's `SnapLen` is an error. A [`lenient`](Self::lenient)
+/// reader yields the packet and says so in [`EnhancedPacket::cut_short`] (or
+/// [`SimplePacket::cut_short`]), [`EnhancedPacket::exceeds_original`] and
 /// [`EnhancedPacket::exceeds_snaplen`]. Every other fault is an error in both.
 #[derive(Clone, Debug)]
 pub struct Reader<'a> {

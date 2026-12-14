@@ -147,7 +147,7 @@ pub struct Anomalies {
     pub exceeds_original: bool,
     /// The captured length is above the snapshot length (lenient reading).
     pub exceeds_snaplen: bool,
-    /// The file ended inside the packet (lenient reading of pcap).
+    /// The file, or the packet's pcapng block, ended inside the packet (lenient reading).
     pub cut_short: bool,
     /// The record's sub-second field is a second or more, so there is no time (lenient reading of pcap).
     pub bad_timestamp: bool,
@@ -366,9 +366,13 @@ impl<'a> Source<'a> {
                     continue;
                 };
                 let mut anomalies = Anomalies::default();
-                if let pcapng::Block::EnhancedPacket(enhanced) = block {
-                    anomalies.exceeds_original = enhanced.exceeds_original;
-                    anomalies.exceeds_snaplen = enhanced.exceeds_snaplen;
+                if let Some(timed) = block.timestamped() {
+                    anomalies.exceeds_original = timed.exceeds_original;
+                    anomalies.exceeds_snaplen = timed.exceeds_snaplen;
+                    anomalies.cut_short = timed.cut_short;
+                }
+                if let pcapng::Block::SimplePacket(simple) = block {
+                    anomalies.cut_short = simple.cut_short;
                 }
                 return Some(Ok(Raw {
                     time: packet.timestamp,
@@ -549,6 +553,11 @@ pub struct Losses {
     pub blocks: u64,
     /// Several pcapng interfaces became the one of a pcap file.
     pub interfaces_merged: bool,
+    /// pcapng interfaces with no packets, whose descriptions are gone. When the file has no packet at all, the
+    /// first interface gives the pcap header its link type and is not counted.
+    pub interfaces_dropped: u64,
+    /// Obsolete Packet Blocks with a drop count other than zero and "not known", which pcap cannot hold.
+    pub drop_counts: u64,
     /// Timestamps in units that are not whole nanoseconds were cut to nanoseconds.
     pub timestamps_rounded: bool,
     /// The frame check sequence length a pcap header stated.
@@ -662,6 +671,11 @@ impl From<pcapng::WriteError> for ConvertError {
 /// when the pcapng input needs them and microsecond timestamps otherwise. What the other format cannot hold is
 /// listed in [`Converted::losses`].
 ///
+/// A pcap file has one link type and one snapshot length. They are those of the interfaces that have packets:
+/// packets of two link types are refused ([`ConvertError::MixedLinkTypes`]), and an interface with no packets,
+/// whatever its link type, is left out and counted in [`Losses::interfaces_dropped`]. A file with no packets gets
+/// the link type and snapshot length of the first interface described.
+///
 /// # Errors
 ///
 /// [`ConvertError`]: an input that does not read cleanly, or content the other format cannot express.
@@ -727,6 +741,8 @@ struct Survey {
     unlimited: bool,
     nanoseconds: bool,
     used: BTreeSet<(u64, u32)>,
+    /// Interfaces described, over all sections.
+    described: u64,
     losses: Losses,
 }
 
@@ -735,7 +751,8 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
     let mut sections = 0u64;
     let mut interfaces = Vec::new();
     for block in pcapng::Reader::new(input) {
-        match block? {
+        let block = block?;
+        match block {
             pcapng::Block::SectionHeader(header) => {
                 if !header.supported {
                     return Err(ConvertError::UnsupportedSection {
@@ -749,6 +766,7 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                 found.losses.options += header.options.iter().count() as u64;
             }
             pcapng::Block::InterfaceDescription(interface) => {
+                found.described += 1;
                 found
                     .first_interface
                     .get_or_insert((interface.link_type, interface.snaplen));
@@ -761,7 +779,12 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                     .count() as u64;
                 interfaces.push((interface.snaplen, interface.resolution));
             }
-            pcapng::Block::EnhancedPacket(packet) => {
+            pcapng::Block::EnhancedPacket(packet)
+            | pcapng::Block::ObsoletePacket(pcapng::ObsoletePacket { packet, .. }) => {
+                if let pcapng::Block::ObsoletePacket(obsolete) = block {
+                    found.losses.drop_counts +=
+                        u64::from(![0, u16::MAX].contains(&obsolete.drops_count));
+                }
                 let link_type = *found.link_type.get_or_insert(packet.link_type);
                 if link_type != packet.link_type {
                     return Err(ConvertError::MixedLinkTypes(link_type, packet.link_type));
@@ -786,6 +809,9 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
         }
     }
     found.losses.interfaces_merged = found.used.len() > 1;
+    // With no packets, one interface is still represented: the one the header is made from.
+    let represented = (found.used.len() as u64).max(u64::from(found.first_interface.is_some()));
+    found.losses.interfaces_dropped = found.described - represented;
     Ok(found)
 }
 

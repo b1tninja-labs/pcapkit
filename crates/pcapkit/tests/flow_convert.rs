@@ -73,6 +73,8 @@ fn what_pcap_cannot_hold_is_counted() {
                 options: 2,
                 blocks: 1,
                 interfaces_merged: true,
+                interfaces_dropped: 0,
+                drop_counts: 0,
                 timestamps_rounded: false,
                 fcs_length: false,
             }

@@ -54,23 +54,23 @@ pub enum ErrorKind {
         /// Octets there were.
         available: u64,
     },
-    /// A packet block whose captured length does not fit its body (4.3, 4.4).
+    /// A packet block whose captured length does not fit its body (4.3, 4.4, Appendix A). A lenient
+    /// reader yields a packet whose length is beyond the block.
     BadCapturedLength {
         /// The captured length, stated or derived.
         captured: u32,
         /// Octets the block has for packet data.
         room: u32,
     },
-    /// An Enhanced Packet Block whose captured length is above its original length (4.3); strict
-    /// reading only.
+    /// A packet block whose captured length is above its original length (4.3); strict reading only.
     CapturedExceedsOriginal {
         /// The captured length.
         captured: u32,
         /// The original length.
         original: u32,
     },
-    /// An Enhanced Packet Block whose captured length is above its interface's `SnapLen` (4.2);
-    /// strict reading only.
+    /// A packet block whose captured length is above its interface's `SnapLen` (4.2); strict reading
+    /// only.
     CapturedExceedsSnapLen {
         /// The captured length.
         captured: u32,
