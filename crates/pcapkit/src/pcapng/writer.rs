@@ -46,6 +46,8 @@ pub enum WriteError {
         /// The option code.
         code: u16,
     },
+    /// An earlier write to the sink failed, so the output may end inside a block. Nothing was written.
+    Poisoned,
 }
 
 impl fmt::Display for WriteError {
@@ -63,6 +65,7 @@ impl fmt::Display for WriteError {
                 )
             }
             Self::NotUtf8 { code } => write!(f, "option {code} is not UTF-8"),
+            Self::Poisoned => f.write_str("an earlier pcapng write failed"),
         }
     }
 }
@@ -199,8 +202,8 @@ struct Interface {
 }
 
 /// Writes a pcapng file into a caller's sink: section headers, interface descriptions and enhanced
-/// packet blocks. Each block is handed to the sink in one `write_all`. It writes version 1.0 and
-/// leaves Section Length unspecified.
+/// packet blocks. Each block is handed to the sink in one `write_all`; if that fails, every later
+/// block is refused. It writes version 1.0 and leaves Section Length unspecified.
 #[derive(Debug)]
 pub struct Writer<W> {
     sink: W,
@@ -209,6 +212,7 @@ pub struct Writer<W> {
     interfaces: Vec<Interface>,
     sections: u64,
     blocks: u64,
+    poisoned: bool,
 }
 
 impl<W: io::Write> Writer<W> {
@@ -239,6 +243,7 @@ impl<W: io::Write> Writer<W> {
             interfaces: Vec::new(),
             sections: 0,
             blocks: 0,
+            poisoned: false,
         };
         writer.section(endian, options)?;
         Ok(writer)
@@ -401,6 +406,9 @@ impl<W: io::Write> Writer<W> {
 
     /// Frames `body`, already padded to four octets, with its type and repeated length (3.1).
     fn block(&mut self, endian: Endian, kind: u32, body: &[u8]) -> Result<(), WriteError> {
+        if self.poisoned {
+            return Err(WriteError::Poisoned);
+        }
         if self.blocks >= self.limits.max_blocks {
             return Err(WriteError::Invalid(ErrorKind::TooManyBlocks {
                 cap: self.limits.max_blocks,
@@ -419,7 +427,9 @@ impl<W: io::Write> Writer<W> {
         block.extend_from_slice(&endian.u32_bytes(total));
         block.extend_from_slice(body);
         block.extend_from_slice(&endian.u32_bytes(total));
-        self.sink.write_all(&block)?;
+        let written = self.sink.write_all(&block);
+        self.poisoned = written.is_err();
+        written?;
         self.blocks += 1;
         Ok(())
     }

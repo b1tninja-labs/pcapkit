@@ -40,9 +40,13 @@ impl Resolution {
     }
 
     /// The count of units for `time` on an interface with `offset` seconds, truncated to the
-    /// resolution when that is coarser than a nanosecond. `None` when the count does not fit 64 bits or would be negative.
+    /// resolution when that is coarser than a nanosecond. `None` when the count does not fit 64 bits or would be negative, or `time.nanos` is a
+    /// second or more.
     #[must_use]
     pub fn ticks(self, time: Timestamp, offset: i64) -> Option<u64> {
+        if u128::from(time.nanos) >= NANOS {
+            return None;
+        }
         let per_second = self.units_per_second()?;
         let secs = i128::from(time.secs) - i128::from(offset);
         let whole = u64::try_from(secs).ok()?.checked_mul(per_second)?;

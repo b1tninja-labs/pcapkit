@@ -199,6 +199,31 @@ fn convert_replaces_an_output_only_with_force() {
 }
 
 #[test]
+fn convert_never_writes_over_its_input() {
+    let scratch = Scratch::new("same");
+    let original = capture();
+    let pcap = scratch.file("a.pcap", &original);
+    fs::create_dir(scratch.0.join("sub")).unwrap();
+    let same = scratch.0.join("sub").join("..").join("a.pcap");
+    for output in [&pcap, &same] {
+        let refused = run(&[&"convert", &"--force", &pcap, output]);
+        assert_eq!(refused.status.code(), Some(1), "{output:?}");
+        assert!(text(&refused.stderr).contains("same file"), "{output:?}");
+        assert_eq!(fs::read(&pcap).unwrap(), original);
+    }
+
+    // Another name for the same octets: replacing that name leaves the input as it was.
+    let link = scratch.0.join("link");
+    fs::hard_link(&pcap, &link).unwrap();
+    let forced = run(&[&"convert", &"--force", &pcap, &link]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
+    assert_eq!(fs::read(&pcap).unwrap(), original);
+    assert_ne!(fs::read(&link).unwrap(), original);
+    // Nothing else is left in the directory.
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 3);
+}
+
+#[test]
 fn hostile_and_missing_files_fail_without_a_panic() {
     let scratch = Scratch::new("hostile");
     let whole = capture();

@@ -312,7 +312,10 @@ impl Walk {
                 self.flags.insert(Flags::FRAGMENT_OVERFLOW);
             }
         }
-        self.fragment = Some(fragment);
+        // A later atomic header says nothing about a datagram an earlier one has already cut up.
+        if !fragment.is_atomic() || self.fragment.is_none_or(Fragment::is_atomic) {
+            self.fragment = Some(fragment);
+        }
     }
 }
 

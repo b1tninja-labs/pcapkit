@@ -355,3 +355,14 @@ fn hostile_noio_net() {
     }
     assert!(seen >= 7);
 }
+
+#[test]
+fn hostile_fragment_ipv6_an_atomic_header_does_not_hide_a_first_fragment() {
+    let second = frag(60, 0, false);
+    let whole = [&frag(44, 0, true)[..], &second].concat();
+    // The destination options header the chain promises is not in this fragment (RFC 7112 5).
+    let packet = ip6::parse(&ip6(44, &whole)).map(|p| (p.fragment, p.flags));
+    let (fragment, flags) = packet.expect("a chain cut in a first fragment is not an error");
+    assert!(fragment.is_some_and(|f| !f.is_atomic()), "{fragment:?}");
+    assert!(flags.contains(Flags::FRAGMENT | Flags::INCOMPLETE_HEADER_CHAIN));
+}
