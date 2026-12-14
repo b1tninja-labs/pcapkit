@@ -1,0 +1,205 @@
+//! `ng.write` and `ng.roundtrip`.
+
+#[path = "pcapng_common.rs"]
+mod common;
+
+use common::*;
+use pcapkit::pcapng::{PacketRecord, RawOption, WriteError, Writer};
+use pcapkit::{LinkType, Timestamp};
+
+fn option(code: u16, value: &[u8]) -> RawOption<'_> {
+    RawOption { code, value }
+}
+
+fn record(interface: u32, data: &[u8]) -> PacketRecord<'_> {
+    PacketRecord {
+        interface,
+        ticks: 0,
+        original_len: u32::try_from(data.len()).unwrap(),
+        data,
+        options: &[],
+    }
+}
+
+#[test]
+fn the_written_octets_are_the_blocks_of_the_draft() {
+    for e in BOTH {
+        let mut writer = Writer::new(Vec::new(), e, &[option(4, b"tool!")]).unwrap();
+        writer.interface(LinkType(1), 96, &[]).unwrap();
+        writer
+            .packet(&PacketRecord {
+                interface: 0,
+                ticks: (1 << 32) + 2,
+                original_len: 9,
+                data: b"abcde",
+                options: &[option(1, b"hi")],
+            })
+            .unwrap();
+        let options = |code, value: &[u8]| [opt(e, code, value), END.to_vec()].concat();
+        let rest = [&b"abcde\0\0\0"[..], &options(1, b"hi")].concat();
+        let expected = [
+            shb_versioned(e, 1, 0, -1, &options(4, b"tool!")),
+            idb(e, 1, 96, &[]),
+            block(e, 6, &epb_body(e, 0, (1 << 32) + 2, 5, 9, &rest)),
+        ]
+        .concat();
+        assert_eq!(writer.into_inner(), expected);
+    }
+}
+
+#[test]
+fn write_then_read_returns_the_interfaces_and_packets() {
+    let payloads: [&[u8]; 6] = [b"", b"a", b"ab", b"abc", b"abcd", &[0xA5; 1515]];
+    for first in BOTH {
+        let second = match first {
+            Endian::Little => Endian::Big,
+            Endian::Big => Endian::Little,
+        };
+        let mut writer = Writer::new(Vec::new(), first, &[]).unwrap();
+        let mut written = Vec::new();
+        for (section, e) in [first, second].into_iter().enumerate() {
+            if section == 1 {
+                writer.section(e, &[option(3, b"os")]).unwrap();
+            }
+            let offset = u64b(e, 1000);
+            // Nanoseconds with an offset, the default, and units of 2^-32 seconds.
+            let interfaces: [&[RawOption<'_>]; 3] = [
+                &[option(9, &[9]), option(14, &offset)],
+                &[option(2, b"eth0")],
+                &[option(9, &[0xA0])],
+            ];
+            for (index, options) in interfaces.iter().enumerate() {
+                let link = LinkType(u32::try_from(index).unwrap() + 1);
+                let id = writer.interface(link, 2000, options).unwrap();
+                assert_eq!(usize::try_from(id), Ok(index), "ids restart per section");
+            }
+            for (index, data) in payloads.iter().enumerate() {
+                let id = u32::try_from(index % 3).unwrap();
+                let time = Timestamp::new(1_700_000_000, 123_456_789).unwrap();
+                let ticks = writer.ticks(id, time).unwrap();
+                writer
+                    .packet(&PacketRecord {
+                        ticks,
+                        ..record(id, data)
+                    })
+                    .unwrap();
+                // What the resolution of the interface can hold.
+                let nanos = if id == 1 { 123_456_000 } else { 123_456_789 };
+                let expected = Timestamp::new(1_700_000_000, nanos).unwrap();
+                written.push((LinkType(id + 1), expected, *data));
+            }
+        }
+        let file = writer.into_inner();
+        let blocks = read(&file).unwrap();
+        let read_back: Vec<_> = blocks
+            .iter()
+            .filter_map(Block::packet)
+            .map(|p| (p.link_type, p.timestamp.unwrap(), p.data))
+            .collect();
+        assert_eq!(read_back, written);
+        let interfaces: Vec<_> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::InterfaceDescription(i) => {
+                    Some((i.id, i.link_type.0, i.snaplen, i.resolution.0))
+                }
+                _ => None,
+            })
+            .collect();
+        let table = [(0, 1, 2000, 9), (1, 2, 2000, 6), (2, 3, 2000, 0xA0)];
+        assert_eq!(interfaces, [table, table].concat());
+    }
+}
+
+fn refused(result: Result<(), WriteError>) -> ErrorKind {
+    match result {
+        Err(WriteError::Invalid(kind)) => kind,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_writer_refuses_what_it_should_and_writes_nothing() {
+    let e = Endian::Little;
+    let mut writer = Writer::new(Vec::new(), e, &[]).unwrap();
+    writer.interface(LinkType(1), 4, &[]).unwrap();
+    let before = [shb(e), idb(e, 1, 4, &[])].concat();
+
+    assert_eq!(
+        refused(writer.packet(&record(1, b""))),
+        ErrorKind::UnknownInterface { id: 1 }
+    );
+    assert!(matches!(
+        refused(writer.packet(&record(0, b"abcde"))),
+        ErrorKind::BadCapturedLength { captured: 5, .. }
+    ));
+    assert!(matches!(
+        writer.packet(&PacketRecord {
+            original_len: 2,
+            ..record(0, b"abc")
+        }),
+        Err(WriteError::OriginalLengthTooSmall { .. })
+    ));
+    assert!(matches!(
+        writer.interface(LinkType(0x1_0000), 0, &[]),
+        Err(WriteError::LinkTypeOutOfRange(_))
+    ));
+    for bad in [
+        option(0, b""),
+        option(9, &[1, 2]),
+        option(14, &[0; 4]),
+        option(4, &[0; 4]),
+        option(2988, &[0; 3]),
+    ] {
+        assert!(matches!(
+            writer.interface(LinkType(1), 0, &[bad]),
+            Err(WriteError::Invalid(ErrorKind::BadOption { .. }))
+        ));
+    }
+    let twice = [option(2, b"a"), option(2, b"b")];
+    assert!(writer.interface(LinkType(1), 0, &twice).is_err());
+    assert!(matches!(
+        writer.interface(LinkType(1), 0, &[option(2, &[0xFF])]),
+        Err(WriteError::NotUtf8 { code: 2 })
+    ));
+    assert!(matches!(
+        writer.section(e, &[option(1, &[0xC0])]),
+        Err(WriteError::NotUtf8 { code: 1 })
+    ));
+    assert!(writer.ticks(9, Timestamp::new(0, 0).unwrap()).is_err());
+    assert_eq!(writer.into_inner(), before);
+}
+
+#[test]
+fn the_writer_keeps_within_the_caps_it_is_given() {
+    let e = Endian::Big;
+    let limits = Limits {
+        max_block_len: 64,
+        max_options: 1,
+        max_interfaces: 1,
+        max_sections: 1,
+        max_blocks: 3,
+    };
+    let mut writer = Writer::with_limits(Vec::new(), e, &[], limits).unwrap();
+    let two = [option(1, b""), option(1, b"")];
+    assert!(writer.interface(LinkType(1), 0, &two).is_err());
+    writer.interface(LinkType(1), 0, &[]).unwrap();
+    assert!(writer.interface(LinkType(1), 0, &[]).is_err());
+    assert!(writer.section(e, &[]).is_err());
+    assert!(writer.packet(&record(0, &[0; 33])).is_err());
+    writer.packet(&record(0, &[0; 32])).unwrap();
+    assert_eq!(
+        refused(writer.packet(&record(0, b""))),
+        ErrorKind::TooManyBlocks { cap: 3 }
+    );
+    let file = writer.into_inner();
+    let read_back = Reader::with_limits(&file, limits).flatten();
+    assert_eq!(read_back.count(), 3);
+}
+
+#[test]
+fn a_failing_sink_is_reported() {
+    let mut small = [0u8; 8];
+    let result = Writer::new(&mut small[..], Endian::Little, &[]);
+    assert!(matches!(result, Err(WriteError::Io(_))));
+}
