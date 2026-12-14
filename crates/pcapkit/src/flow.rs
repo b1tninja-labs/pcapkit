@@ -3,7 +3,8 @@
 //! extracting fixtures; and conversion between the formats.
 //!
 //! Nothing is reassembled and nothing is sorted: packets come in file order, and a time that runs backwards is
-//! flagged.
+//! flagged. A fragment that overlaps an earlier one seen on the same interface and VLANs is flagged by an
+//! [`OverlapTracker`], whose caps and limits apply.
 //!
 //! ```
 //! use pcapkit::flow::{self, PortFilter};
@@ -28,6 +29,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crate::link::{self, Link, MacAddr};
+use crate::net::overlap::{OverlapTracker, Scope};
 use crate::net::{self, IpVersion, Layered, Network, Transport, protocol, tcp, udp};
 use crate::{LinkType, Timestamp, pcap, pcapng};
 
@@ -390,6 +392,7 @@ pub struct Packets<'a> {
     source: Source<'a>,
     index: u64,
     latest: Option<Timestamp>,
+    fragments: OverlapTracker,
 }
 
 impl Packets<'_> {
@@ -413,12 +416,36 @@ impl<'a> Iterator for Packets<'a> {
         };
         let mut packet = decode(self.index, &raw);
         self.index += 1;
+        flag_overlap(&mut self.fragments, &mut packet);
         if let Some(time) = packet.time {
             packet.anomalies.time_backwards = self.latest.is_some_and(|latest| time < latest);
             self.latest = self.latest.max(Some(time));
         }
         Some(Ok(packet))
     }
+}
+
+/// Gives the packet the flags the tracker has for it, in both places the decoder's flags are kept.
+fn flag_overlap(tracker: &mut OverlapTracker, packet: &mut Packet<'_>) {
+    let Some(layered) = &mut packet.ip else {
+        return;
+    };
+    let Some(network) = &layered.network else {
+        return;
+    };
+    let mut scope = Scope {
+        section: packet.section,
+        interface: packet.interface,
+        ..Scope::default()
+    };
+    if let Some(Link::Ethernet(frame)) = &packet.link {
+        for (id, tag) in scope.vlans.iter_mut().zip(frame.vlans.as_slice()) {
+            *id = tag.vid;
+        }
+    }
+    let flags = tracker.observe(scope, network);
+    layered.flags.insert(flags);
+    packet.anomalies.net.insert(flags);
 }
 
 fn decode<'a>(index: u64, raw: &Raw<'a>) -> Packet<'a> {
@@ -537,6 +564,7 @@ fn reader(input: &[u8], strict: bool) -> Result<Packets<'_>, Error> {
         source,
         index: 0,
         latest: None,
+        fragments: OverlapTracker::new(),
     })
 }
 

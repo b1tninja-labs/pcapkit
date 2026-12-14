@@ -10,6 +10,7 @@ pub mod csum;
 mod decode;
 pub mod ip4;
 pub mod ip6;
+pub mod overlap;
 pub mod tcp;
 pub mod udp;
 
@@ -95,6 +96,11 @@ flags! {
     UNRECOGNISED_OPTION_ACTION = 18;
     /// A checksum was asked for and could not be checked.
     CHECKSUM_UNVERIFIABLE = 19;
+    /// The fragment shares an octet with an earlier one of its datagram. Only [`overlap::OverlapTracker`] sets it.
+    OVERLAPPING_FRAGMENT = 20;
+    /// The overlap tracker reached a cap, so a missing [`Flags::OVERLAPPING_FRAGMENT`] no longer proves there is
+    /// no overlap.
+    FRAGMENT_STATE_DROPPED = 21;
 }
 
 impl Flags {
@@ -248,8 +254,8 @@ impl Fragment {
 
 /// The octets of the original datagram that one fragment carries.
 ///
-/// The decoders keep no state, so they cannot see that two packets overlap; a caller that groups
-/// fragments by key compares their spans with [`FragmentSpan::overlaps`].
+/// The decoders keep no state, so they cannot see that two packets overlap;
+/// [`overlap::OverlapTracker`] does, or a caller compares two spans with [`FragmentSpan::overlaps`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FragmentSpan {
     /// First octet.
