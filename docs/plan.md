@@ -17,9 +17,9 @@ become fixtures (`hv.fixtures`, `hv.arch-observed` in pxekit's `ROADMAP.md`), wh
 
 - **No other project in the workspace.** `pcapkit` has no dependency on any pxekit crate; the converter that needs both
   libraries lives on pxekit's side (owner decision D8).
-- **The primary texts for pcap, pcapng, link types, IEEE 802.3 and 802.1Q** (`ROADMAP.md` rows `src.*`, owner decision
-  D7). They block every `pcap.*`, `ng.*` and `link.*` row. The IP, UDP and TCP rows do not wait for them (RFC texts are
-  in primarysource) but wait for `src.errata`.
+- **The primary texts** (`ROADMAP.md` rows `src.*`, owner decision D7). The pcap, pcapng and link-type drafts have been
+  read and the rows built from them; IEEE 802.3 and 802.1Q have not, and the link rows rest on IETF and IANA
+  restatements (`docs/sources.md`).
 - **A packet capture from a Hyper-V host** (`hv.capture.sample`, owner decision D6, the same ask as pxekit's D7). It
   blocks `hv.capture.pktmon` and the checked-in sample, not the format rows.
 
@@ -27,7 +27,7 @@ become fixtures (`hv.fixtures`, `hv.arch-observed` in pxekit's `ROADMAP.md`), wh
 
 - **pxekit** - converts the output of `hv.extract.udp` and `hv.extract.tcp` into its fixture text format. It owns the
   fixture format, the protocol decoding and the lab server.
-- **hyperward** - may use the capture how-to (`docs/capturing.md`, once written) in its lab procedure; it needs no code
+- **hyperward** - may use the capture how-to (`docs/capturing.md`) in its lab procedure; it needs no code
   from this crate.
 
 ## Sequencing rules

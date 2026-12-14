@@ -7,11 +7,14 @@ headers, UDP, TCP). It exists so `D:\code\pxekit` can turn packets captured on a
 and their reading status, `docs/plan.md` the portfolio position.
 
 **Status of the sources, stated first because it shapes everything.** The RFC corpus of the `primarysource` server holds
-the IP, IPv6, UDP and TCP texts and no capture-file format: neither pcap nor pcapng is an RFC in that corpus, and the
-IEEE 802.3 and 802.1Q standards are in no corpus. This plan therefore states **no byte layout, magic number, block type,
-option code or link-type value for any capture format or for the Ethernet and VLAN framing**. Each is listed in
-`docs/sources.md` as unverified, with where to get the primary text, and the rows that need one are blocked by an M0
-row (`src.pcap`, `src.pcapng`, `src.linktypes`, `src.ieee8023`, `src.ieee8021q`) until the text is read.
+the IP, IPv6, UDP and TCP texts and no capture-file format. pcap, pcapng and the link-type registry are Internet-Drafts
+(`draft-ietf-opsawg-pcap-09`, `-pcapng-06`, `-pcaplinktype-18`), read from `D:\reference\draft`: work in progress, and the
+link-type one has expired. IEEE 802.3 and 802.1Q are in no corpus and **were not read**; the Ethernet and VLAN layouts come
+from RFC 9542 3, RFC 7133 Appendix A, RFC 6325 4.1.1 and the IANA registries. `docs/sources.md` records each.
+
+**Status of the build (2026-12-13).** The library `crates/pcapkit` and the command-line tool `crates/pcapkit-cli`
+(`pcapkit info`, `list`, `convert`) are written. `ROADMAP.md` says which rows are closed by a test and what the others
+still miss.
 
 ## Scope
 
@@ -38,8 +41,9 @@ row (`src.pcap`, `src.pcapng`, `src.linktypes`, `src.ieee8023`, `src.ieee8021q`)
 ## Boundaries
 
 - **Sans-I/O at the core.** The parsers take `&[u8]` (a whole file) or push input in chunks and return decoded items;
-  no sockets, no clock, no randomness, no file system in the decode path (`hostile.noio`). A `std::io::Read` adapter and
-  a `std::io::Write` sink are the only I/O-flavoured API, take a caller-provided stream, and open nothing themselves.
+  no sockets, no clock, no randomness, no file system in the decode path (`hostile.noio`). The writers take a
+  caller-provided `std::io::Write` sink, the only I/O-flavoured API; chunked reading is fed bytes (`StreamReader`,
+  `Feeder`), and no `std::io::Read` adapter is built. Only the command-line crate opens files.
 - **pxekit-independent.** `pcapkit` has no dependency on any pxekit crate and `pxekit-fixtures` has none on `pcapkit`.
   The conversion "capture to fixture text" belongs to pxekit's side (a small tool that depends on both) so neither
   project learns the other's format. `pcapkit` supplies timestamps, endpoints and payload slices; it does not know DHCP,
@@ -47,8 +51,11 @@ row (`src.pcap`, `src.pcapng`, `src.linktypes`, `src.ieee8023`, `src.ieee8021q`)
 - **Decode is not interpretation.** Application protocols are out. The payload of UDP and TCP is a byte slice.
 - **Not a security tool.** The crate is for lab captures a person took. It is still hostile-input safe because a
   capture is a file from elsewhere (`hostile.*`).
-- **Layering inside the crate** (one crate `pcapkit`, modules; split only if D1 says so): `pcap`, `pcapng`, `link`,
-  `net`, `flow`, `error`. Each module has one entry in `docs/layout.md` when the crate grows past `lib.rs`.
+- **Layering inside the crate** (one library crate `pcapkit`, modules; split only if D1 says so): `pcap`, `pcapng`,
+  `link`, `net`, `flow` and the shared `types`; errors sit with their module. Each module has one entry in
+  `docs/layout.md`.
+- **Format conversion and a command-line tool.** `flow::convert` turns pcap into pcapng and back, listing what was lost;
+  `crates/pcapkit-cli` reads, lists and converts files.
 
 ## What is deliberately not built (v1)
 
@@ -71,8 +78,8 @@ row (`src.pcap`, `src.pcapng`, `src.linktypes`, `src.ieee8023`, `src.ieee8021q`)
   loopback, until a real capture of the owner's needs one.
 - **No compression** of captures (gzip, zstd). A caller decompresses first.
 - **No writing of pktmon or ETL.** The writer emits pcap and pcapng only.
-- **No packet crafting API** beyond building bytes for tests (header encoders for the layers we decode, used by the
-  hostile corpus).
+- **No packet crafting API.** The tests build header bytes themselves; the header encoders that `ip4.header` and
+  `ip6.header` ask for are not built.
 - **No time-zone or wall-clock conversion.** A timestamp is a count since the epoch the source defines, with a
   resolution; formatting is the caller's.
 
@@ -92,7 +99,8 @@ that was never described), `hostile.ext-loop` (an IPv6 extension chain that does
 `hostile.fragment` (offsets that overflow), `hostile.vlan-nest` (stacked tags beyond a cap), `hostile.ts` (timestamps
 that overflow when converted, or run backwards), `hostile.fuzz` (a deterministic mutation corpus of the fixtures in the
 normal test run) and `hostile.noio`. Hard caps (maximum record length, block length, options per block, extension
-headers, VLAN depth, interfaces, sections) are public constants, as `pxekit-fixtures::limits` does.
+headers, VLAN depth, interfaces, sections) are public constants, in their modules; the single `limits` module that
+`hostile.limits` asks for is not built.
 
 ## Name
 
