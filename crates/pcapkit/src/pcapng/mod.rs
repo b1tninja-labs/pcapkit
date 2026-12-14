@@ -32,12 +32,14 @@
 //! ```
 
 mod error;
+mod fcs;
 mod options;
 mod reader;
 mod time;
 mod writer;
 
 pub use error::{Error, ErrorKind};
+pub use fcs::{OPT_EPB_FLAGS, OPT_IF_FCSLEN};
 pub use options::{OptionIter, Options, RawOption};
 pub use reader::{
     Block, EnhancedPacket, Feeder, InterfaceDescription, PacketRef, Packets, Reader, SectionHeader,
