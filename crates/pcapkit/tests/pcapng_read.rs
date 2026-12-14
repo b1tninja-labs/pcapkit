@@ -372,9 +372,8 @@ fn a_section_length_is_checked_against_the_blocks() {
 #[test]
 fn blocks_that_are_not_interpreted_come_through_raw() {
     for e in BOTH {
-        // Name resolution, interface statistics, decryption secrets, custom, the obsolete packet
-        // block and a local-use type.
-        for kind in [4, 5, 0x0A, 0x0BAD, 2, 0x8000_0001] {
+        // Name resolution, interface statistics, decryption secrets, custom and a local-use type.
+        for kind in [4, 5, 0x0A, 0x0BAD, 0x8000_0001] {
             let file = [shb(e), block(e, kind, &[9, 8, 7, 6]), idb(e, 1, 0, &[])].concat();
             let blocks = read(&file).unwrap();
             assert_eq!(

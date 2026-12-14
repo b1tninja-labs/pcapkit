@@ -1,7 +1,7 @@
 //! What the subcommands print. Captures are read leniently, so that a lying length is shown rather than ending the
 //! listing.
 
-use std::io::Write;
+use std::io::{self, Write};
 
 use pcapkit::Timestamp;
 use pcapkit::flow::{self, Format, Losses, Packet, PortFilter, Protocol};
@@ -51,8 +51,39 @@ fn line(packet: &Packet<'_>) -> String {
     text
 }
 
+/// Says on standard error what the user should know although the command succeeds.
+fn warn(message: std::fmt::Arguments<'_>) {
+    // There is nowhere left to report a failure to write this.
+    let _ = writeln!(io::stderr(), "pcapkit: warning: {message}");
+}
+
+/// Warns of pcapng sections whose version is not read: their packets appear nowhere in what is printed.
+fn warn_unsupported(input: &[u8]) {
+    let (mut section, mut count, mut first) = (0u64, 0u64, None);
+    // An error here is reported by the packet pass.
+    for block in pcapng::Reader::lenient(input).map_while(Result::ok) {
+        if let Block::SectionHeader(header) = block {
+            if !header.supported {
+                count += 1;
+                first.get_or_insert((section, header.major, header.minor));
+            }
+            section += 1;
+        }
+    }
+    if let Some((section, major, minor)) = first {
+        warn(format_args!(
+            "section {section} has unsupported pcapng version {major}.{minor}; its packets are not read \
+             (unsupported sections in the file: {count})"
+        ));
+    }
+}
+
 pub fn list(input: &[u8], ports: &PortFilter, out: &mut impl Write) -> Result<(), Failure> {
-    for packet in flow::packets_lenient(input).map_err(read_failure)? {
+    let packets = flow::packets_lenient(input).map_err(read_failure)?;
+    if packets.format() == Format::Pcapng {
+        warn_unsupported(input);
+    }
+    for packet in packets {
         let packet = packet.map_err(read_failure)?;
         if ports.is_empty() || ports.matches(&packet) {
             writeln!(out, "{}", line(&packet))?;
@@ -109,6 +140,9 @@ pub fn info(input: &[u8], out: &mut impl Write) -> Result<(), Failure> {
     writeln!(out, "format: {format}")?;
     writeln!(out, "size: {} bytes", input.len())?;
     structure(input, format, out)?;
+    if format == Format::Pcapng {
+        warn_unsupported(input);
+    }
 
     let (mut count, mut udp, mut tcp, mut ip, mut other, mut odd) = (0u64, 0u64, 0, 0, 0, 0u64);
     let (mut earliest, mut latest) = (None::<Timestamp>, None::<Timestamp>);
@@ -155,6 +189,15 @@ pub fn losses(losses: Losses, out: &mut impl Write) -> Result<(), Failure> {
     }
     if losses.interfaces_merged {
         writeln!(out, "several interfaces were merged into one")?;
+    }
+    if losses.interfaces_dropped > 0 {
+        warn(format_args!(
+            "interfaces without packets not carried over: {}",
+            losses.interfaces_dropped
+        ));
+    }
+    if losses.drop_counts > 0 {
+        writeln!(out, "not carried over: {} drop counts", losses.drop_counts)?;
     }
     if losses.timestamps_rounded {
         writeln!(out, "timestamps were cut to nanoseconds")?;

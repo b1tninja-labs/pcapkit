@@ -2,7 +2,8 @@
 //! that draft's).
 //!
 //! The Section Header (4.1), Interface Description (4.2), Enhanced Packet (4.3) and Simple Packet
-//! (4.4) blocks are decoded. Every other block is skipped by its stated length and surfaced raw as
+//! (4.4) blocks are decoded, and so is the obsolete Packet Block (Appendix A), which is read and
+//! never written. Every other block is skipped by its stated length and surfaced raw as
 //! [`Block::Unknown`].
 //!
 //! Decoding is sans-I/O: [`Reader`] walks a byte slice, [`Feeder`] takes the same bytes in chunks.
@@ -42,8 +43,8 @@ pub use error::{Error, ErrorKind};
 pub use fcs::{OPT_EPB_FLAGS, OPT_IF_FCSLEN};
 pub use options::{OptionIter, Options, RawOption};
 pub use reader::{
-    Block, EnhancedPacket, Feeder, InterfaceDescription, PacketRef, Packets, Reader, SectionHeader,
-    SimplePacket,
+    Block, EnhancedPacket, Feeder, InterfaceDescription, ObsoletePacket, PacketRef, Packets,
+    Reader, SectionHeader, SimplePacket,
 };
 pub use time::Resolution;
 pub use writer::{PacketRecord, WriteError, Writer};
@@ -52,6 +53,8 @@ pub use writer::{PacketRecord, WriteError, Writer};
 pub const BLOCK_SECTION_HEADER: u32 = 0x0A0D_0D0A;
 /// Block type of the Interface Description Block (4.2).
 pub const BLOCK_INTERFACE_DESCRIPTION: u32 = 0x0000_0001;
+/// Block type of the obsolete Packet Block (Appendix A).
+pub const BLOCK_OBSOLETE_PACKET: u32 = 0x0000_0002;
 /// Block type of the Simple Packet Block (4.4).
 pub const BLOCK_SIMPLE_PACKET: u32 = 0x0000_0003;
 /// Block type of the Enhanced Packet Block (4.3).
@@ -72,9 +75,11 @@ pub const OPT_IF_TSRESOL: u16 = 9;
 /// `if_tsoffset`, an Interface Description option (4.2).
 pub const OPT_IF_TSOFFSET: u16 = 14;
 
-/// Default cap on a block's total length. A project decision: far above any Ethernet capture's
-/// largest block, far below the 4 GiB a length field can claim.
-pub const MAX_BLOCK_LEN: u32 = 16 * 1024 * 1024;
+/// Default cap on a block's total length. A project decision: far below the 4 GiB a length field
+/// can claim, and 64 KiB above [`crate::pcap::MAX_RECORD_LEN`], so that a pcap record at its cap
+/// still fits an Enhanced Packet Block (32 octets of framing) with room for options and can be
+/// converted.
+pub const MAX_BLOCK_LEN: u32 = crate::pcap::MAX_RECORD_LEN + 64 * 1024;
 /// Default cap on the options in one block, not counting `opt_endofopt`. A project decision.
 pub const MAX_OPTIONS: usize = 4096;
 /// Default cap on the interfaces of one section. A project decision; it bounds the only table the
