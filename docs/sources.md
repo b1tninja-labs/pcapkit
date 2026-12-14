@@ -29,8 +29,8 @@ state **no** byte layout, magic number, block type, option code, link-type value
 
 | Source | Used for | State |
 |---|---|---|
-| RFC 791 (STD 5) Internet Protocol | `ip4.*` | Current Internet Standard, 1981-09; updated by RFC 1349, 2474, 6864; **9 verified errata per `rfc_info`, 10 per `rfc_errata`** (579, 583, 716, 5037, 6184, 6356, 7560, 7561, 8691, 9142; the technical ones are 716 and 6356) |
-| RFC 8200 (STD 86) IPv6 | `ip6.*`, `udp.header`, `csum.verify` | Current; obsoletes RFC 2460; updated by **RFC 9673** (hop-by-hop processing); 2 verified errata. Sections 3, 4, 4.1 to 4.7, 8.1 per the outline |
+| RFC 791 (STD 5) Internet Protocol | `ip4.*` | Current Internet Standard, 1981-09; updated by RFC 1349, 2474, 6864; 10 verified errata, `rfc_info` and `rfc_errata` agreeing on 2026-12-13 (579, 583, 716, 5037, 6184, 6356, 7560, 7561, 8691, 9142; the technical ones are 716, 6356 and 8691) |
+| RFC 8200 (STD 86) IPv6 | `ip6.*`, `udp.header`, `csum.verify` | Current; obsoletes RFC 2460; updated by **RFC 9673** (hop-by-hop processing); 2 verified errata (5256 editorial, 5945 technical, both read). Sections 3, 4, 4.1 to 4.7, 8.1 per the outline |
 | RFC 9293 (STD 7) TCP | `tcp.*` | Current; **obsoletes RFC 793** (and 879, 2873, 6093, 6429, 6528, 6691); 4 verified errata. 3.1 header, 3.2 options, 3.4 sequence numbers, 3.8 data communication |
 | RFC 768 (STD 6) UDP | `udp.header` | Current; updated by **RFC 9868** (UDP transport options in the surplus area after the UDP data); no errata as of 2026-10-29. The text has no numbered sections |
 | RFC 9868 Transport Options for UDP | `udp.header` surplus area | Proposed Standard, 2025-10; only the surplus-area definition is used, to report `trailer`, never to parse options in v1 |
@@ -53,7 +53,7 @@ texts are still in no corpus and were not read.
 | Ethernet II framing | `link.ethernet` | RFC 9542 3, RFC 7133 Appendix A, RFC 894 and the IANA "Ethertypes" registry | **IEEE 802.3 was not read** (in no corpus). The layout is the IETF and IANA restatement of it |
 | 802.1Q VLAN tag | `link.vlan` | RFC 7133 Appendix A, RFC 6325 4.1.1 and the IANA "Ethertypes" registry | **IEEE 802.1Q was not read** (in no corpus). Same reservation |
 | EtherType values | `link.ethernet`, `link.vlan` | The IANA "Ethertypes" registry (`ieee-802-numbers`) | **Read** from IANA's copy; the registry of record is IEEE's, which was not read |
-| IP protocol numbers | `ip4.header`, `ip6.ext` | The IANA protocol numbers registry | The code names it; **no raw read is recorded here** (`src.recheck`) |
+| IP protocol numbers | `ip4.header`, `ip6.ext` | IANA "Assigned Internet Protocol Numbers" (`protocol-numbers`) | **Read** 2026-12-13 (below); every number the code names agrees |
 
 ## Windows capture path (partly web-read)
 
@@ -84,7 +84,7 @@ the ones the rows cite. RFC 894 and RFC 1042 have unnumbered sections and are ci
 | RFC 791 3.1, 3.2 and errata | yes | `ip4.*` | Errata 716 (Stream ID length is 4) and 6356 (use the first fragment's IHL) are technical |
 | RFC 6864 4, 4.1 | yes (4.2 onward not read) | `ip4.header` | Atomic datagram definition; ID ignored when atomic |
 | RFC 1858 3, 4 and RFC 3128 2, 3 | yes | `ip4.fragment`, `hostile.fragment` | Tiny and overlapping fragment attacks; offset-1 rule is insufficient alone |
-| RFC 8200 3, 4, 4.1, 4.2, 4.5, 8.1 | yes | `ip6.*`, `udp.header`, `csum.verify` | Erratum 5945 (technical, 4.5) **text not read**; 5256 editorial |
+| RFC 8200 3, 4, 4.1, 4.2, 4.5, 8.1 | yes | `ip6.*`, `udp.header`, `csum.verify` | Erratum 5945 (technical, 4.5) was read on 2026-12-13 (below); 5256 editorial |
 | RFC 9673 5.1, 5.2 | yes (4, 8 not read) | `ip6.ext` | Router-side relaxations; a passive decoder flags |
 | RFC 5722 4 (erratum 3089), RFC 6946 4, RFC 7112 5 | yes (RFC 5722 3, RFC 7112 7 not read) | `ip6.fragment`, `hostile.fragment` | Overlap discards; atomic fragments stand alone; first fragment must hold the whole chain |
 | RFC 9293 3.1, 3.2 and errata | yes | `tcp.*`, `csum.verify` | No erratum touches 3.1 or 3.2; the tool's banner claiming otherwise was contradicted by its lists |
@@ -95,6 +95,47 @@ the ones the rows cite. RFC 894 and RFC 1042 have unnumbered sections and are ci
 | RFC 826, RFC 792, RFC 4443 2.1 | framing only | `link.unsupported` | Reported, not decoded |
 | ISO/IEC TR 9577 Annex D (in the iso corpus) | yes | `link.unsupported` | Confirms SNAP identification; does not define the LLC SAP value, which is RFC 1042's |
 | RFC 8618 1, 9, 15, RFC 8497 3.6 | yes | none (pointers) | Informative references only; no byte layouts. RFC 8618 lists `https://www.tcpdump.org/` for pcap and `https://github.com/pcapng/pcapng` (commit 3c35b6a, March 2019) for pcapng: **leads for `src.pcap` and `src.pcapng`, not sources**; the pcap man page `https://www.tcpdump.org/manpages/pcap.3pcap.html` is its normative reference. RFC 8497 mentions the media type `vnd.tcpdump.pcap` only |
+
+## Read 2026-12-13: errata and protocol numbers
+
+### RFC 791 errata count
+
+On 2026-12-05 `rfc_info` gave 9 verified errata and `rfc_errata` listed 10. On 2026-12-13 `rfc_info` gives 10, and
+`rfc_errata` (status `all`) gives 10 verified, 8 held for document update and 4 rejected. The verified ones are the ten
+numbers in the RFC table above. The 9 could not be reproduced, and why it differed is not known. Erratum 8691 (section
+1.3) is also marked technical: it changes which module derives an ARPANET address and touches no decoder rule.
+
+### RFC 8200 erratum 5945
+
+Verified, technical, section 4.5; reported 2019-12-24, verified 2020-02-03. Read in full from
+`https://errata.rfc-editor.org/eid5945/` (`rfc_errata` cuts the corrected text off); sha256 of the page's `main` text as
+the browser rendered it: `285f34a42781476b44c1684eef8ffe65ac1dca09171ef25c26381a1261ebe6bd`. It says it replaces errata
+5170, 5171, 5172 and 5173.
+
+- The original packet has two parts, not three: the Per-Fragment headers and the Fragmentable Part.
+- The Fragmentable Part is everything after the Per-Fragment headers: the extension headers only the final destination
+  processes, the upper-layer header and the data. Fragment Offset counts from its start.
+- The first fragment must still hold the extension headers, if any, and the upper-layer header.
+- The field definitions, the reassembly rules and the error conditions are unchanged.
+
+**No decoder rule changes.** `src/net/ip6.rs` already counts the offset from the end of the headers ahead of the
+Fragment header, walks what follows the Fragment header only at offset 0, and checks the 65,535 limit and the first
+fragment's header chain as before. At a non-zero offset `upper_protocol` is the Fragment header's Next Header value,
+which names the first header of the Fragmentable Part: that may be an extension header (60) and not the upper-layer
+protocol.
+
+### IP protocol numbers
+
+IANA "Assigned Internet Protocol Numbers", `https://www.iana.org/assignments/protocol-numbers`, file updated
+2026-03-09, read whole with `iana_read` (`protocol-number`; span sha256 prefix `3db2ea460b1d48f5`; imported file fetched
+2026-12-05, sha256 prefix `87719866f1d7`).
+
+`net::protocol` against it: 0 HOPOPT, 6 TCP, 17 UDP, 43 IPv6-Route, 44 IPv6-Frag, 50 ESP, 51 AH, 58 IPv6-ICMP, 59
+IPv6-NoNxt, 60 IPv6-Opts. **No mismatch.**
+
+The registry also marks 50, 51, 135 (Mobility Header), 139 (HIP), 140 (Shim6), 147 (BIT-EMU), 253 and 254 in its IPv6
+extension header column. The IPv6 walk steps over 0, 43, 44 and 60 only and reports any of those others as the
+upper-layer protocol. The IPv6 Extension Header Types registry (`ipv6-parameters`) is not imported and was not read.
 
 ## Link layer, as implemented (read 2026-12-13)
 

@@ -92,5 +92,65 @@ From this repository:
 In code, `pcapkit::flow::packets` with a `PortFilter` yields the datagrams in file order, and `Packet::direction` says
 which way each went for a given MAC address.
 
+## Joining a TCP stream
+
+`pcapkit` does not reassemble TCP (`ROADMAP.md`, `reasm.tcp`). To get the body of a UEFI HTTP Boot exchange, join the
+payloads of one direction yourself. This is an example to copy, not part of the library's API. `from` and `to` are
+`flow::Endpoint` values, as in `Packet::source` and `Packet::destination`.
+
+```rust
+use pcapkit::flow::{self, Endpoint};
+use pcapkit::net::{Flags, tcp::Control};
+
+/// The bytes `from` sent `to`, in order up to the first hole, and whether any captured or cut-off data is missing.
+pub fn stream(file: &[u8], from: Endpoint, to: Endpoint) -> Result<(Vec<u8>, bool), flow::Error> {
+    const HALF: u32 = 1 << 31; // Sequence numbers wrap: a difference below this counts as "not before".
+    let (mut bytes, mut state, mut cut) = (Vec::new(), None, false);
+    for packet in flow::packets(file)? {
+        let packet = packet?;
+        let Some(tcp) = packet.tcp() else { continue };
+        if (packet.source, packet.destination) != (Some(from), Some(to)) {
+            continue;
+        }
+        let syn = u32::from(tcp.control.has(Control::SYN));
+        let first = tcp.sequence.wrapping_add(syn);
+        let (next, reach) = state.get_or_insert((first, first));
+        if tcp.payload.is_empty() {
+            continue;
+        }
+        cut |= packet.anomalies.net.contains(Flags::TRUNCATED);
+        cut |= packet.anomalies.net.contains(Flags::FRAGMENT);
+        let end = first.wrapping_add(u32::try_from(tcp.payload.len()).unwrap_or(HALF));
+        if end.wrapping_sub(*reach) < HALF {
+            *reach = end;
+        }
+        let old = next.wrapping_sub(first); // Octets already taken; huge when the segment is ahead.
+        if let Some(new) = tcp.payload.get(old as usize..) {
+            bytes.extend_from_slice(new);
+            *next = end;
+        }
+    }
+    Ok((
+        bytes,
+        cut || state.is_some_and(|(next, reach)| next != reach),
+    ))
+}
+```
+
+It returns the bytes up to the first hole, and `true` when something is missing from them.
+
+- A retransmission is taken once. A segment that overlaps what was taken gives only its new octets.
+- A segment ahead of the next octet is skipped, not held. If the missing one arrives later it is taken, but the
+  skipped ones count only when they are sent again.
+- The stream starts at the first segment seen in that direction. Without the SYN, earlier data may be missing and
+  nothing says so.
+- Data lost after the last captured segment of that direction cannot be seen. Check the length against what the
+  application protocol announces.
+- Use it on one connection: a later one on the same endpoints is not told apart. Checksums are not verified.
+- Capture whole packets (`--pkt-size 0` above), or segments are cut short and it returns `true`.
+
+Sequence numbers are compared modulo 2^32, and a SYN takes the number before the first data octet (RFC 9293 3.4).
+The test `crates/pcapkit/tests/tcp_stream_helper.rs` runs this code and fails when the block differs from what it runs.
+
 Keep captures outside the repository, and record each one's sha256, date, host build and tool version
 (`hv.capture.sample`).
