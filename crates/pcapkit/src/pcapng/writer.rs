@@ -439,3 +439,22 @@ impl<W: io::Write> Writer<W> {
         self.sink
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hundred million blocks are too many to write, so the count starts one short of the default cap.
+    #[test]
+    fn the_default_block_cap_takes_its_last_block_and_not_one_more() {
+        let mut writer = Writer::new(io::sink(), Endian::Little, &[]).unwrap();
+        writer.blocks = crate::limits::MAX_BLOCKS - 1;
+        writer.interface(LinkType(1), 0, &[]).unwrap();
+        assert!(matches!(
+            writer.interface(LinkType(1), 0, &[]),
+            Err(WriteError::Invalid(ErrorKind::TooManyBlocks {
+                cap: crate::limits::MAX_BLOCKS
+            }))
+        ));
+    }
+}

@@ -75,20 +75,7 @@ pub const OPT_IF_TSRESOL: u16 = 9;
 /// `if_tsoffset`, an Interface Description option (4.2).
 pub const OPT_IF_TSOFFSET: u16 = 14;
 
-/// Default cap on a block's total length. A project decision: far below the 4 GiB a length field
-/// can claim, and 64 KiB above [`crate::pcap::MAX_RECORD_LEN`], so that a pcap record at its cap
-/// still fits an Enhanced Packet Block (32 octets of framing) with room for options and can be
-/// converted.
-pub const MAX_BLOCK_LEN: u32 = crate::pcap::MAX_RECORD_LEN + 64 * 1024;
-/// Default cap on the options in one block, not counting `opt_endofopt`. A project decision.
-pub const MAX_OPTIONS: usize = 4096;
-/// Default cap on the interfaces of one section. A project decision; it bounds the only table the
-/// reader keeps.
-pub const MAX_INTERFACES: usize = 4096;
-/// Default cap on the sections of one file. A project decision.
-pub const MAX_SECTIONS: u64 = 65_536;
-/// Default cap on the blocks of one file, section headers included. A project decision.
-pub const MAX_BLOCKS: u64 = 100_000_000;
+pub use crate::limits::{MAX_BLOCK_LEN, MAX_BLOCKS, MAX_INTERFACES, MAX_OPTIONS, MAX_SECTIONS};
 
 /// The caps a reader or writer enforces. [`Limits::default`] is the `MAX_*` constants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

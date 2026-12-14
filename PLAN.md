@@ -78,8 +78,8 @@ still miss.
   loopback, until a real capture of the owner's needs one.
 - **No compression** of captures (gzip, zstd). A caller decompresses first.
 - **No writing of pktmon or ETL.** The writer emits pcap and pcapng only.
-- **No packet crafting API.** The tests build header bytes themselves; the header encoders that `ip4.header` and
-  `ip6.header` ask for are not built.
+- **No packet crafting API.** `ip4::Header::encode` and `ip6::Header::encode` write a header from its fields; nothing
+  builds whole packets.
 - **No time-zone or wall-clock conversion.** A timestamp is a count since the epoch the source defines, with a
   resolution; formatting is the caller's.
 
@@ -99,8 +99,7 @@ that was never described), `hostile.ext-loop` (an IPv6 extension chain that does
 `hostile.fragment` (offsets that overflow), `hostile.vlan-nest` (stacked tags beyond a cap), `hostile.ts` (timestamps
 that overflow when converted, or run backwards), `hostile.fuzz` (a deterministic mutation corpus of the fixtures in the
 normal test run) and `hostile.noio`. Hard caps (maximum record length, block length, options per block, extension
-headers, VLAN depth, interfaces, sections) are public constants, in their modules; the single `limits` module that
-`hostile.limits` asks for is not built.
+headers, VLAN depth, interfaces, sections) are public constants in the `limits` module.
 
 ## Name
 

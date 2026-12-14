@@ -818,3 +818,28 @@ impl Feeder {
         self.state.end(&self.buffer[self.start..])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hundred million blocks are too many to build, so the count starts one short of the default cap.
+    #[test]
+    fn the_default_block_cap_takes_its_last_block_and_not_one_more() {
+        let header = [
+            0x0A, 0x0D, 0x0D, 0x0A, 0, 0, 0, 28, 0x1A, 0x2B, 0x3C, 0x4D, 0, 1, 0, 0, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 28,
+        ];
+        let block = [0, 0, 0, 0x99, 0, 0, 0, 12, 0, 0, 0, 12];
+        let mut state = State::new(Limits::default());
+        assert!(matches!(state.step(&header), Ok(Step::Block(28, _))));
+        state.blocks = crate::limits::MAX_BLOCKS - 1;
+        assert!(matches!(state.step(&block), Ok(Step::Block(12, _))));
+        assert_eq!(
+            state.step(&block).err().map(|error| error.kind),
+            Some(ErrorKind::TooManyBlocks {
+                cap: crate::limits::MAX_BLOCKS
+            })
+        );
+    }
+}

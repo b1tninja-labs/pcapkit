@@ -83,17 +83,11 @@ fn link_ethernet() {}
 
 // link.unsupported: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "ip4.header: not complete; see ROADMAP.md"]
-fn ip4_header() {}
+// ip4.header: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "ip4.fragment: not complete; see ROADMAP.md"]
-fn ip4_fragment() {}
+// ip4.fragment: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "ip6.header: not complete; see ROADMAP.md"]
-fn ip6_header() {}
+// ip6.header: built; the real tests are named in ROADMAP.md.
 
 // ip6.ext: built; the real tests are named in ROADMAP.md.
 
@@ -101,21 +95,15 @@ fn ip6_header() {}
 #[ignore = "ip6.fragment: not complete; see ROADMAP.md"]
 fn ip6_fragment() {}
 
-#[test]
-#[ignore = "udp.header: not complete; see ROADMAP.md"]
-fn udp_header() {}
+// udp.header: built; the real tests are named in ROADMAP.md.
 
 // tcp.header: built; the real tests are named in ROADMAP.md.
 
 // tcp.options: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "csum.verify: not complete; see ROADMAP.md"]
-fn csum_verify() {}
+// csum.verify: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "decode.layers: not complete; see ROADMAP.md"]
-fn decode_layers() {}
+// decode.layers: built; the real tests are named in ROADMAP.md.
 
 // flow.iter: built; the real tests are named in ROADMAP.md.
 
@@ -133,9 +121,7 @@ fn hv_capture_sample() {}
 
 // hv.extract.udp: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "hv.extract.tcp: not complete; see ROADMAP.md"]
-fn hv_extract_tcp() {}
+// hv.extract.tcp: built; the real tests are named in ROADMAP.md.
 
 // ts.convert: built; the real tests are named in ROADMAP.md.
 
@@ -145,9 +131,7 @@ fn hv_extract_tcp() {}
 
 // hostile.snaplen: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "hostile.caplen: not complete; see ROADMAP.md"]
-fn hostile_caplen() {}
+// hostile.caplen: built; the real tests are named in ROADMAP.md.
 
 // hostile.noio: built; the real tests are named in ROADMAP.md.
 
@@ -175,9 +159,7 @@ fn hostile_fragment() {}
 #[ignore = "hostile.fuzz: not complete; see ROADMAP.md"]
 fn hostile_fuzz() {}
 
-#[test]
-#[ignore = "hostile.limits: not complete; see ROADMAP.md"]
-fn hostile_limits() {}
+// hostile.limits: built; the real tests are named in ROADMAP.md.
 
 #[test]
 #[ignore = "reasm.ip: deferred; see ROADMAP.md"]
