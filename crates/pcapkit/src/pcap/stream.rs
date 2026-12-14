@@ -153,3 +153,29 @@ impl StreamReader {
         self.buffer.get(self.start..).unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pcap::{ByteOrder, MAX_RECORD_LEN, RECORD_HEADER_LEN, Resolution, linktype};
+
+    #[test]
+    fn a_large_claim_within_the_cap_reserves_nothing() {
+        let header = Header::new(
+            ByteOrder::Little,
+            Resolution::Micros,
+            u32::MAX,
+            linktype::ETHERNET,
+        )
+        .unwrap();
+        let mut reader = StreamReader::new(Options::strict());
+        reader.push(&header.encode());
+        let mut head = [0; RECORD_HEADER_LEN];
+        head[8..12].copy_from_slice(&MAX_RECORD_LEN.to_le_bytes());
+        head[12..16].copy_from_slice(&MAX_RECORD_LEN.to_le_bytes());
+        reader.push(&head);
+        assert_eq!(reader.next_record(), Ok(None));
+        assert_eq!(reader.needed(), MAX_RECORD_LEN as usize);
+        assert!(reader.buffer.capacity() < 1024);
+    }
+}
