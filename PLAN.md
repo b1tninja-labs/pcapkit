@@ -103,8 +103,8 @@ headers, VLAN depth, interfaces, sections) are public constants in the `limits` 
 
 ## Name
 
-`pcapkit` is not yet checked for crates.io (the scaffold's `publish = false` comment gives the command:
-`python names.py --crates pcapkit`); `publish = false` stays. It is not registered in `D:\code\PORTFOLIO.md`; see
+`pcapkit` and `pcapkit-cli` were free on crates.io on 2026-12-13 and the owner asked for 0.1.0 to be
+published. It is not registered in `D:\code\PORTFOLIO.md`; see
 `docs/plan.md`.
 
 ## Ladder
