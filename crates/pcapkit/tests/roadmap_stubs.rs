@@ -91,9 +91,7 @@ fn link_ethernet() {}
 
 // ip6.ext: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "ip6.fragment: not complete; see ROADMAP.md"]
-fn ip6_fragment() {}
+// ip6.fragment: built; the real tests are named in ROADMAP.md.
 
 // udp.header: built; the real tests are named in ROADMAP.md.
 
@@ -147,9 +145,7 @@ fn hv_capture_sample() {}
 
 // hostile.ext-loop: built; the real tests are named in ROADMAP.md.
 
-#[test]
-#[ignore = "hostile.fragment: not complete; see ROADMAP.md"]
-fn hostile_fragment() {}
+// hostile.fragment: built; the real tests are named in ROADMAP.md.
 
 // hostile.vlan-nest: built; the real tests are named in ROADMAP.md.
 

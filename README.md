@@ -48,7 +48,8 @@ fn dhcp_packets(file: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 
 ## Limits
 
-- No TCP or IP fragment reassembly. Fragments are reported as fragments, and overlapping ones are flagged.
+- No TCP or IP fragment reassembly. Fragments are reported as fragments; overlapping ones and exact repeats are flagged
+  separately.
 - No ETL parsing. On Windows, convert a `pktmon` capture to pcapng with `pktmon` itself. No real `pktmon` capture has
   been read by this library's tests.
 - Link types other than Ethernet are reported as unsupported.

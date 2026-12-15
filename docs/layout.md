@@ -19,7 +19,7 @@ directory under `crates/`.
 - `limits.rs`: every cap on what a file or packet may claim, with its default and reason; the other modules re-export theirs.
 - `link.rs`: Ethernet frames and VLAN tags.
 - `decode.rs`: the layered view of one captured packet, from its link layer, with the frame check sequence set apart.
-- `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, the layered view from the IP header, and the fragment overlap tracker.
+- `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, the layered view from the IP header, and the fragment overlap tracker (with a private SHA-256 to recognise exact repeats).
 - `flow.rs`: one decoded packet per captured packet of either format, the port filter and format conversion.
 - `types.rs`: `Timestamp` and `LinkType`.
 

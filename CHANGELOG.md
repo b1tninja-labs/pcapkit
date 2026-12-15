@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Flags::DUPLICATE_FRAGMENT` and `limits::MAX_DIGESTS_PER_DATAGRAM`.
+
+### Changed
+
+- `OverlapTracker` flags an exact repeat of a fragment as `DUPLICATE_FRAGMENT` instead of `OVERLAPPING_FRAGMENT`. A
+  repeat of a fragment cut short by the capture is still flagged as an overlap.
+
+### Fixed
+
+- `INCOMPLETE_HEADER_CHAIN` is raised for a cut ICMPv6, ESP, encapsulated IP or post-authentication-header chain, not
+  only TCP and UDP, and `ip6::parse` now reports cut TCP options.
+- A SNAP header is no longer read beyond the 802.3 length field.
+- The payload of an IPv6 packet whose extension chain cannot be walked ends at the Payload Length.
+- A UDP Length beyond the IP payload is flagged `BAD_LENGTH` even when the capture is cut short.
+- The IPv6 Home Address destination option is no longer flagged as unrecognised.
+
 ## 0.1.0 (2026-12-13)
 
 First release.
