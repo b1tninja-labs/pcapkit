@@ -38,14 +38,25 @@ impl InterfaceDescription<'_> {
 }
 
 impl EnhancedPacket<'_> {
+    /// The `epb_flags` word, or `None` when there is no such option or it is not four octets.
+    pub(crate) fn flags_word(&self) -> Option<u32> {
+        let value = self.options.get(OPT_EPB_FLAGS)?;
+        let word = array::<4>(value, 0).filter(|_| value.len() == 4)?;
+        Some(self.options.endian().u32(word))
+    }
+
+    /// Whether the `epb_flags` word says nothing but the frame check sequence length, so that a format with a place
+    /// for the length and none for the other bits loses nothing else.
+    pub(crate) fn flags_are_only_fcs(&self) -> bool {
+        self.flags_word()
+            .is_some_and(|flags| flags & !(FLAGS_FCS_MASK << FLAGS_FCS_SHIFT) == 0 && flags != 0)
+    }
+
     /// The frame check sequence length in octets that this packet's `epb_flags` word states, or `None` when there is
     /// no such word or its field is zero ("not available"). It overrides the interface's `if_fcslen` (4.3.1).
     #[must_use]
     pub fn fcs_len(&self) -> Option<usize> {
-        let value = self.options.get(OPT_EPB_FLAGS)?;
-        let word = array::<4>(value, 0).filter(|_| value.len() == 4)?;
-        let flags = self.options.endian().u32(word);
-        let octets = (flags >> FLAGS_FCS_SHIFT) & FLAGS_FCS_MASK;
+        let octets = (self.flags_word()? >> FLAGS_FCS_SHIFT) & FLAGS_FCS_MASK;
         usize::try_from(octets).ok().filter(|&octets| octets != 0)
     }
 }

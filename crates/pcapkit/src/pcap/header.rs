@@ -163,6 +163,20 @@ impl Header {
         }
     }
 
+    /// This header stating a frame check sequence length of `words` 16-bit words: the P bit is set and the FCS len
+    /// field holds `words` (draft-ietf-opsawg-pcap-09, section 4). `None` when `words` is above 15, which the
+    /// four-bit field cannot hold.
+    #[must_use]
+    pub fn with_fcs_len_words(mut self, words: u8) -> Option<Self> {
+        if words > 15 {
+            return None;
+        }
+        self.link_info = (self.link_info & !(0xF << FCS_LEN_SHIFT))
+            | P_BIT
+            | (u32::from(words) << FCS_LEN_SHIFT);
+        Some(self)
+    }
+
     /// The violations present in these values.
     #[must_use]
     pub const fn anomalies(&self) -> HeaderAnomalies {
