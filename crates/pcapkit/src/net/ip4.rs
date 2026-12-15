@@ -16,9 +16,12 @@ pub const MAX_DATAGRAM_LEN: u32 = 65_535;
 
 const MAX_FRAGMENT_OFFSET: u16 = 0x1fff;
 
-/// Loose and strict source route options (RFC 791 3.1).
+/// Security, loose and strict source route, record route and stream identifier options (RFC 791 3.1).
+const OPT_SECURITY: u8 = 130;
 const OPT_LSRR: u8 = 131;
 const OPT_SSRR: u8 = 137;
+const OPT_RR: u8 = 7;
+const OPT_STREAM_ID: u8 = 136;
 
 /// The fields of an IPv4 header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +309,9 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
     }
     let mut options = header.options_area();
     while next_option(&mut options, &mut flags).is_some() {}
+    if header.options().any(|option| has_bad_size(&option)) {
+        flags.insert(Flags::OPTION_BAD_SIZE);
+    }
 
     let fragment = (header.more_fragments || header.fragment_offset != 0).then(|| Fragment {
         id: u32::from(header.identification),
@@ -322,6 +328,17 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
         fragment,
         flags,
     })
+}
+
+/// Whether an option of a kind whose length RFC 791 3.1 fixes, or gives a pointer octet, is another length: Security
+/// is eleven octets, Stream Identifier four (erratum 716), and the route options need room for the pointer.
+fn has_bad_size(option: &IpOption<'_>) -> bool {
+    match option.kind {
+        OPT_SECURITY => option.data.len() != 9,
+        OPT_STREAM_ID => option.data.len() != 2,
+        OPT_RR | OPT_LSRR | OPT_SSRR => option.data.is_empty(),
+        _ => false,
+    }
 }
 
 /// The fragment anomalies, from the lengths the header states.

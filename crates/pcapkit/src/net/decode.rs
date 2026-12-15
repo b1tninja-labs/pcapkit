@@ -136,7 +136,7 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
                 out.network = Some(Network::V6Header(header));
                 // A zero length before a hop-by-hop header is a jumbogram's and bounds nothing.
                 let stated = usize::from(header.payload_length);
-                out.payload = if stated == 0 && header.next_header == protocol::HOP_BY_HOP {
+                out.payload = if error == Error::UnsupportedJumbogram {
                     rest
                 } else {
                     &rest[..stated.min(rest.len())]

@@ -20,6 +20,14 @@
 - `decode::layers` reports `BAD_LENGTH` rather than `TRUNCATED` when an IPv4 Total Length or IPv6 Payload Length
   exceeds the data of a frame that was captured whole. The flow view does not make that distinction.
 
+### Fixed
+
+- Audit of the network decoders against the primary texts. A second Destination Options header on one side of a
+  routing header sets `EXT_ORDER` (RFC 8200 4.1). A zero IPv6 Payload Length before a hop-by-hop header with no
+  well-formed Jumbo Payload option is `Error::BadLength`, not `UnsupportedJumbogram`, and a Jumbo Payload option beside
+  a non-zero Payload Length sets `BAD_LENGTH` (RFC 2675 3). An IPv4 Security, Stream Identifier or route option of
+  the wrong length sets `OPTION_BAD_SIZE` (RFC 791 3.1, erratum 716).
+
 ### Tests
 
 - Eight tests close gaps found by breaking the reader and writer code on purpose.
