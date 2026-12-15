@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Conversion carries the frame check sequence length both ways: a pcap header's FCS len becomes `if_fcslen` (in bits),
+  and a pcapng `if_fcslen` or the FCS bits of `epb_flags` becomes the pcap header's FCS len and P bit when one length
+  holds for every packet. `Losses::fcs_length` is now set only when it cannot be carried: lengths that differ between
+  packets or interfaces, an odd number of octets, more than 15 words, or an unreadable `if_fcslen`.
+  `pcap::Header::with_fcs_len_words`.
+
+### Changed
+
+- A zero UDP checksum is judged from the header alone. Over IPv4 it means none was generated and is no longer reported
+  as `CHECKSUM_UNVERIFIABLE` for a fragmented, cut or over-long datagram; over IPv6 it is always `BAD_CHECKSUM`
+  (RFC 8200 8.1), including when a routing header or Home Address option made the checksum unverifiable before.
+- `TRUNCATED` is no longer set on a first fragment because its UDP Length exceeds the fragment; it means the capture
+  was cut.
+- `decode::layers` reports `BAD_LENGTH` rather than `TRUNCATED` when an IPv4 Total Length or IPv6 Payload Length
+  exceeds the data of a frame that was captured whole. The flow view does not make that distinction.
+
+### Tests
+
+- Eight tests close gaps found by breaking the reader and writer code on purpose.
+
 ## 0.1.1 (2026-12-14)
 
 ### Added

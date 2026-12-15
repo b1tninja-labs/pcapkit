@@ -205,7 +205,7 @@ pub fn losses(losses: Losses, out: &mut impl Write) -> Result<(), Failure> {
     if losses.fcs_length {
         writeln!(
             out,
-            "not carried over: the frame check sequence length (the packets state more than one)"
+            "not carried over: the frame check sequence length (not one whole-word length for every packet)"
         )?;
     }
     Ok(())
