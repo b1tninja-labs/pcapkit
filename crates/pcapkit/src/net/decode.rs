@@ -132,7 +132,13 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
             out.error = Some(error);
             if let Ok((header, rest)) = ip6::parse_header(bytes) {
                 out.network = Some(Network::V6Header(header));
-                out.payload = rest;
+                // A zero length before a hop-by-hop header is a jumbogram's and bounds nothing.
+                let stated = usize::from(header.payload_length);
+                out.payload = if stated == 0 && header.next_header == protocol::HOP_BY_HOP {
+                    rest
+                } else {
+                    &rest[..stated.min(rest.len())]
+                };
             }
             return;
         }

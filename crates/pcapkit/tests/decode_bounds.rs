@@ -1,6 +1,10 @@
 //! What a stated length, or an address the packet does not show, means for the decoded view.
 
+mod net_common;
+
+use net_common::{ext, ip6};
 use pcapkit::link::{Protocol, Unsupported, ethernet};
+use pcapkit::net;
 
 fn frame(type_or_length: u16, data: &[u8]) -> Vec<u8> {
     let mut bytes = vec![2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1];
@@ -27,4 +31,21 @@ fn a_snap_header_is_not_read_out_of_the_padding() {
             protocol: 0
         })
     );
+}
+
+#[test]
+fn an_ipv6_chain_that_cannot_be_walked_still_ends_at_the_payload_length() {
+    // A hop-by-hop header that is not first, then link padding.
+    let mut chain = ext(0, &[]);
+    chain.extend(ext(17, &[]));
+    let mut bytes = ip6(60, &chain);
+    bytes.extend([0; 6]);
+    let view = net::decode(&bytes, None);
+    assert!(view.error.is_some());
+    assert_eq!(view.payload, &chain[..]);
+
+    // A zero length before a hop-by-hop header is a jumbogram's and bounds nothing.
+    let mut jumbo = ip6(0, &ext(17, &[0xc2, 4, 0, 1, 0, 0]));
+    jumbo[4..6].copy_from_slice(&[0, 0]);
+    assert_eq!(net::decode(&jumbo, None).payload, &jumbo[40..]);
 }
