@@ -15,6 +15,18 @@ pub const MAX_REASSEMBLED_LEN: u32 = 65_535;
 
 const FRAGMENT_HEADER_LEN: usize = 8;
 
+/// The fixed fields of an authentication header (RFC 4302 2).
+const AH_MIN_LEN: usize = 12;
+/// The `ICMPv6` type, code and checksum, ahead of the message body (RFC 4443 2.1).
+const ICMPV6_HEADER_LEN: usize = 4;
+/// The ESP security parameters index and sequence number, ahead of the payload data (RFC 4303 2).
+const ESP_HEADER_LEN: usize = 8;
+/// IPv4 carried as the upper layer (RFC 8200 4.5), and its header without options (RFC 791 3.1).
+const PROTOCOL_IPV4: u8 = 4;
+const IPV4_MIN_HEADER_LEN: usize = 20;
+/// IPv6 carried as the upper layer, which ends the chain of the outer packet (RFC 7112 3).
+const PROTOCOL_IPV6: u8 = 41;
+
 const MAX_FLOW_LABEL: u32 = 0x000f_ffff;
 
 /// The Home Address destination option (RFC 6275 6.3).
@@ -337,20 +349,88 @@ impl<'a> Packet<'a> {
     #[must_use]
     pub fn fragment_span(&self) -> Option<FragmentSpan> {
         let fragment = self.fragment.filter(|f| !f.is_atomic())?;
-        // The data starts after the header `fragment` came from: the last non-atomic one, as atomic fragment
-        // headers ahead of it or after it cut nothing up.
-        let (mut walked, mut before) = (0, 0);
-        for ext in self.extension_headers() {
-            walked += ext.data.len();
-            if ext.kind == protocol::IPV6_FRAGMENT && !fragment_of(ext.data).is_atomic() {
-                before = walked;
-            }
-        }
+        let before = self.fragment_data_at();
         let len = usize::from(self.header.payload_length).saturating_sub(before);
         Some(FragmentSpan {
             start: fragment.byte_offset(),
             len: u32::try_from(len).unwrap_or(u32::MAX),
         })
+    }
+
+    /// Where in `extensions` the data of a fragment starts: after the header `fragment` came from, which is the
+    /// last non-atomic one, as atomic fragment headers ahead of it or after it cut nothing up.
+    fn fragment_data_at(&self) -> usize {
+        let (mut walked, mut at) = (0, 0);
+        for ext in self.extension_headers() {
+            walked += ext.data.len();
+            if ext.kind == protocol::IPV6_FRAGMENT && !fragment_of(ext.data).is_atomic() {
+                at = walked;
+            }
+        }
+        at
+    }
+
+    /// The captured octets of a fragment's data, in two parts because the walk goes on into a first fragment,
+    /// and ahead of them what else of a repeat must match: the next-header octet of a first fragment's
+    /// fragment header, the only one reassembly uses (RFC 8200 4.5).
+    pub(super) fn fragment_data(&self) -> (&'a [u8], [&'a [u8]; 2]) {
+        let at = self.fragment_data_at();
+        let next_header = match self.fragment {
+            Some(f) if f.offset == 0 && at >= FRAGMENT_HEADER_LEN => {
+                &self.extensions[at - FRAGMENT_HEADER_LEN..][..1]
+            }
+            _ => &[],
+        };
+        (next_header, [&self.extensions[at..], self.payload])
+    }
+}
+
+/// Whether a first fragment holds the rest of its header chain through the upper-layer header (RFC 7112 5,
+/// RFC 8200 4.5). `kind` is the first header the walk did not step over, `captured` the octets from there on and
+/// `stated` their number by the payload length: a short capture is not a short fragment. An authentication
+/// header, and any extension header behind it, is stepped over here.
+fn holds_upper_layer(mut kind: u8, mut captured: &[u8], mut stated: usize) -> bool {
+    loop {
+        let need = match kind {
+            protocol::NO_NEXT_HEADER => return true,
+            protocol::AH => captured
+                .get(1)
+                .map_or(AH_MIN_LEN, |&n| (usize::from(n) + 2) * 4)
+                .max(AH_MIN_LEN),
+            _ if is_extension(kind) => header_len(kind, captured).unwrap_or(8),
+            _ => return stated >= upper_layer_len(kind, captured),
+        };
+        if stated < need {
+            return false;
+        }
+        // Stated whole and captured short: what follows cannot be read.
+        let Some((header, rest)) = captured.split_at_checked(need) else {
+            return true;
+        };
+        kind = header[0];
+        captured = rest;
+        stated -= need;
+    }
+}
+
+/// The fewest octets the upper-layer header of type `kind` at the start of `captured` can take. For a protocol
+/// whose header is not known here that is one: no header is empty, and no more is claimed.
+fn upper_layer_len(kind: u8, captured: &[u8]) -> usize {
+    match kind {
+        // The data offset is in the thirteenth octet (RFC 9293 3.1).
+        protocol::TCP => captured
+            .get(12)
+            .map_or(0, |&b| usize::from(b >> 4) * 4)
+            .max(tcp::MIN_HEADER_LEN),
+        protocol::UDP => udp::HEADER_LEN,
+        protocol::ICMPV6 => ICMPV6_HEADER_LEN,
+        protocol::ESP => ESP_HEADER_LEN,
+        PROTOCOL_IPV4 => captured
+            .first()
+            .map_or(0, |&b| usize::from(b & 0x0f) * 4)
+            .max(IPV4_MIN_HEADER_LEN),
+        PROTOCOL_IPV6 => HEADER_LEN,
+        _ => 1,
     }
 }
 
@@ -483,6 +563,11 @@ impl Walk {
 /// Fails on a bad fixed header, a jumbogram, a hop-by-hop header that is not first, more than
 /// [`MAX_EXT_HEADERS`] headers, or an extension header that is cut short. A first fragment whose
 /// chain is cut short is not an error: it sets [`Flags::INCOMPLETE_HEADER_CHAIN`].
+///
+/// The chain ends with the upper-layer header. For TCP its data offset is measured; for UDP, `ICMPv6`, ESP and an
+/// encapsulated IPv4 or IPv6 header, their fixed or stated length; an authentication header is stepped over to
+/// reach it. The header length of any other protocol is not known here, so only a fragment that holds none of
+/// it is flagged.
 pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
     let (header, after) = parse_header(bytes)?;
     let stated = usize::from(header.payload_length);
@@ -535,17 +620,16 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
 
     // A first fragment has to hold the chain through the upper-layer header (RFC 7112 5).
     if walk.fragment.is_some_and(|f| f.offset == 0 && f.more) {
-        let minimum = match kind {
+        let fixed = match kind {
             protocol::TCP => tcp::MIN_HEADER_LEN,
             protocol::UDP => udp::HEADER_LEN,
             _ => 0,
         };
         let data_len = stated.saturating_sub(at);
-        if data_len < minimum {
+        if data_len < fixed {
             walk.flags.insert(Flags::TINY_FRAGMENT);
-            walk.flags.insert(Flags::INCOMPLETE_HEADER_CHAIN);
         }
-        if cut {
+        if cut || !holds_upper_layer(kind, &area[at..], data_len) {
             walk.flags.insert(Flags::INCOMPLETE_HEADER_CHAIN);
         }
     }

@@ -366,3 +366,108 @@ fn hostile_fragment_ipv6_an_atomic_header_does_not_hide_a_first_fragment() {
     assert!(fragment.is_some_and(|f| !f.is_atomic()), "{fragment:?}");
     assert!(flags.contains(Flags::FRAGMENT | Flags::INCOMPLETE_HEADER_CHAIN));
 }
+
+/// The flags of a first fragment that carries `data` after its fragment header, which names `next_header`. With
+/// `captured`, only that many octets of the data are in the capture; the lengths still state all of it.
+fn first_fragment(next_header: u8, data: &[u8], captured: usize) -> Flags {
+    let mut payload = frag(next_header, 0, true);
+    payload.extend_from_slice(data);
+    let mut bytes = ip6(44, &payload);
+    bytes.truncate(48 + captured);
+    let flags = ip6::parse(&bytes).unwrap().flags;
+    assert!(exercise(&bytes).flags.contains(flags));
+    flags
+}
+
+/// Whether a first fragment of `len` octets cut from `data` is reported as not holding the header chain.
+fn chain_cut(next_header: u8, data: &[u8], len: usize) -> bool {
+    first_fragment(next_header, &data[..len], len).contains(Flags::INCOMPLETE_HEADER_CHAIN)
+}
+
+/// An authentication header with `words` 32-bit words of integrity check value (RFC 4302 2.2).
+fn ah(next_header: u8, words: u8) -> Vec<u8> {
+    let mut h = vec![next_header, words + 1, 0, 0];
+    h.resize(12 + usize::from(words) * 4, 0);
+    h
+}
+
+#[test]
+fn hostile_fragment_ipv6_upper_layer_header_cut_off() {
+    // Each upper layer and the octets its header takes: ICMPv6, ESP, IPv4 and IPv6 in IPv6.
+    for (next_header, need) in [(58, 4), (50, 8), (4, 20), (41, 40)] {
+        let data = [0; 48];
+        for len in [0, need - 1] {
+            assert!(chain_cut(next_header, &data, len), "{next_header} {len}");
+        }
+        assert!(!chain_cut(next_header, &data, need), "{next_header}");
+        // Only TCP and UDP fragments are reported as tiny.
+        let flags = first_fragment(next_header, &[], 0);
+        assert!(!flags.contains(Flags::TINY_FRAGMENT), "{next_header}");
+    }
+    // An inner IPv4 header states its own length.
+    let mut inner = [0; 48];
+    inner[0] = 0x46;
+    assert!(chain_cut(4, &inner, 23));
+    assert!(!chain_cut(4, &inner, 24));
+    // A protocol whose header length is not known here: it takes at least one octet, and no more is claimed.
+    assert!(chain_cut(132, &[0], 0));
+    assert!(!chain_cut(132, &[0], 1));
+    // No next header: the chain ends without an upper layer.
+    assert!(!chain_cut(59, &[], 0));
+}
+
+#[test]
+fn hostile_fragment_ipv6_chain_cut_after_an_authentication_header() {
+    let udp_after = [ah(17, 3), udp(b"")].concat();
+    // Inside the fixed fields, inside the ICV, with nothing after it and inside the UDP header.
+    for len in [0, 11, 23, 24, 31] {
+        assert!(chain_cut(51, &udp_after, len), "{len}");
+    }
+    assert!(!chain_cut(51, &udp_after, 32));
+    // A length below the fixed fields does not shorten them.
+    let mut short = ah(59, 3);
+    short[1] = 0;
+    assert!(chain_cut(51, &short, 8));
+    assert!(!chain_cut(51, &short, 12));
+    // Nothing follows.
+    assert!(!chain_cut(51, &ah(59, 3), 24));
+    // TCP options, an extension header and a second authentication header behind the first one.
+    let segment = [ah(6, 3), tcp(&[1; 12], b"")].concat();
+    assert!(chain_cut(51, &segment, 24 + 31));
+    assert!(!chain_cut(51, &segment, 24 + 32));
+    let options = [
+        ah(60, 3),
+        ext(58, &[1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        vec![0; 4],
+    ]
+    .concat();
+    for len in [25, 24 + 15, 24 + 16 + 3] {
+        assert!(chain_cut(51, &options, len), "{len}");
+    }
+    assert!(!chain_cut(51, &options, 24 + 16 + 4));
+    let twice = [ah(51, 3), ah(58, 3), vec![0; 4]].concat();
+    assert!(chain_cut(51, &twice, 51));
+    assert!(!chain_cut(51, &twice, 52));
+}
+
+#[test]
+fn hostile_fragment_ipv6_a_short_capture_is_not_a_short_fragment() {
+    let chain = Flags::INCOMPLETE_HEADER_CHAIN;
+    let cases = [
+        (58, vec![0; 16]),
+        (50, vec![0; 16]),
+        (51, [ah(17, 3), udp(b"")].concat()),
+        (6, tcp(&[1; 12], b"")),
+    ];
+    for (next_header, data) in cases {
+        for captured in 0..data.len() {
+            let flags = first_fragment(next_header, &data, captured);
+            assert!(!flags.contains(chain), "{next_header} {captured}");
+        }
+    }
+    // Only a first fragment of several has the rule.
+    for (offset, more) in [(0, false), (1, true)] {
+        let flags = ip6::parse(&ip6(44, &frag(51, offset, more))).unwrap().flags;
+        assert!(!flags.contains(chain), "{offset} {more}");
+    }
+}

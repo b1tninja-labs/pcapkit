@@ -5,7 +5,7 @@
 //! Nothing is reassembled and nothing is sorted: packets come in file order, and a time that runs backwards is
 //! flagged. The frame check sequence a file states (pcap header; pcapng `epb_flags`, else the interface's
 //! `if_fcslen`) is set apart in [`Packet::fcs`], as [`crate::decode::layers`] does, so it is never read as data.
-//! A fragment that overlaps an earlier one seen on the same interface and VLANs is flagged by an
+//! A fragment that overlaps or exactly repeats an earlier one seen on the same interface and VLANs is flagged by an
 //! [`OverlapTracker`], whose caps and limits apply.
 //!
 //! ```

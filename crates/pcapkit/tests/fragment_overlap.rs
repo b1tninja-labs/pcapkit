@@ -17,6 +17,7 @@ use pcapkit::pcapng::{self, Endian, PacketRecord};
 
 const OVERLAP: Flags = Flags::OVERLAPPING_FRAGMENT;
 const DROPPED: Flags = Flags::FRAGMENT_STATE_DROPPED;
+const DUPLICATE: Flags = Flags::DUPLICATE_FRAGMENT;
 
 /// An IPv4 UDP fragment: `offset` in units of eight octets, `len` octets of data, identification `id`.
 fn v4(id: u16, offset: u16, more: bool, len: usize) -> Vec<u8> {
@@ -59,8 +60,8 @@ fn an_overlapping_fragment_is_flagged_in_both_families() {
         assert_eq!(run(&[make(2, true, 16), make(1, true, 16)])[1], OVERLAP);
         assert_eq!(run(&[make(0, true, 32), make(1, true, 8)])[1], OVERLAP);
         assert_eq!(run(&[make(1, true, 8), make(0, true, 32)])[1], OVERLAP);
-        // An exact repeat shares its octets too.
-        assert_eq!(run(&[make(1, true, 8), make(1, true, 8)])[1], OVERLAP);
+        // An exact repeat is told apart.
+        assert_eq!(run(&[make(1, true, 8), make(1, true, 8)])[1], DUPLICATE);
     }
 }
 
@@ -76,7 +77,7 @@ fn touching_fragments_are_joined_and_not_flagged() {
         v4(7, 0, true, 8),
         v4(7, 2, true, 8),
         v4(7, 1, true, 8),
-        v4(7, 2, true, 8),
+        changed(v4(7, 2, true, 8)),
     ]);
     assert_eq!(flags[3], OVERLAP);
 }
@@ -122,15 +123,21 @@ fn only_the_same_datagram_and_scope_are_compared() {
     ] {
         assert_eq!(observe_in(&mut tracker, scope, &first), Flags::EMPTY);
     }
-    assert_eq!(observe(&mut tracker, &first), OVERLAP);
+    assert_eq!(observe(&mut tracker, &first), DUPLICATE);
+    assert_eq!(observe(&mut tracker, &changed(first)), OVERLAP);
 }
 
 #[test]
 fn a_complete_datagram_is_forgotten_and_the_identification_can_be_reused() {
     let mut tracker = OverlapTracker::new();
     let datagram = [v4(7, 1, false, 8), v4(7, 0, true, 8)];
-    for packet in datagram.iter().chain(&datagram) {
+    for packet in &datagram {
         assert_eq!(observe(&mut tracker, packet), Flags::EMPTY);
+    }
+    assert_eq!(tracker.tracked(), 0);
+    // Other octets under the same identification are a new datagram.
+    for packet in datagram.clone().map(changed) {
+        assert_eq!(observe(&mut tracker, &packet), Flags::EMPTY);
     }
     assert_eq!(tracker.tracked(), 0);
     // Octets past the end the last fragment states keep the datagram, apart from it or touching it.
@@ -175,7 +182,7 @@ fn the_datagram_cap_evicts_the_least_recently_seen_and_says_so() {
     assert_eq!(observe(&mut tracker, &v4(0, 2, true, 8)), Flags::EMPTY);
     assert_eq!(observe(&mut tracker, &v4(cap, 0, true, 8)), DROPPED);
     assert_eq!(tracker.tracked(), MAX_TRACKED_DATAGRAMS);
-    assert_eq!(observe(&mut tracker, &v4(0, 0, true, 8)), OVERLAP);
+    assert_eq!(observe(&mut tracker, &v4(0, 0, true, 8)), DUPLICATE);
     // Datagram 1 was forgotten: its repeat is not seen as one, and taking it back evicts another.
     assert_eq!(observe(&mut tracker, &v4(1, 0, true, 8)), DROPPED);
     // A flood does not grow the state.
@@ -196,11 +203,108 @@ fn the_range_cap_leaves_the_new_octets_unrecorded_and_says_so() {
     assert_eq!(observe(&mut tracker, &beyond), DROPPED);
     assert_eq!(observe(&mut tracker, &beyond), DROPPED, "not recorded");
     // What was recorded is still compared, and a fragment touching a run still joins it.
-    assert_eq!(observe(&mut tracker, &v4(7, 0, true, 8)), OVERLAP);
+    assert_eq!(observe(&mut tracker, &changed(v4(7, 0, true, 8))), OVERLAP);
     assert_eq!(observe(&mut tracker, &v4(7, 1, true, 8)), Flags::EMPTY);
     // Joining made room for one run again.
     assert_eq!(observe(&mut tracker, &beyond), Flags::EMPTY);
-    assert_eq!(observe(&mut tracker, &beyond), OVERLAP);
+    assert_eq!(observe(&mut tracker, &beyond), DUPLICATE);
+}
+
+/// The same packet with its last octet changed.
+fn changed(mut packet: Vec<u8>) -> Vec<u8> {
+    *packet.last_mut().unwrap() ^= 1;
+    packet
+}
+
+#[test]
+fn an_exact_repeat_is_a_duplicate_and_other_bytes_are_an_overlap() {
+    for make in [|o, m, l| v4(7, o, m, l), |o, m, l| v6(o, m, l)] {
+        // As often as it is seen.
+        let first = make(1, true, 16);
+        assert_eq!(
+            run(&[first.clone(), first.clone(), first.clone()]),
+            [Flags::EMPTY, DUPLICATE, DUPLICATE]
+        );
+        assert_eq!(run(&[first.clone(), changed(first.clone())])[1], OVERLAP);
+        // The same octets in the same place, now said to be the last ones.
+        assert_eq!(run(&[first.clone(), make(1, false, 16)])[1], OVERLAP);
+        // The same start and another length.
+        assert_eq!(run(&[first, make(1, true, 8)])[1], OVERLAP);
+    }
+    // The IP header may differ between two captures of one packet.
+    let mut hop = v4(7, 0, true, 16);
+    hop[8] -= 1;
+    assert_eq!(run(&[v4(7, 0, true, 16), hop])[1], DUPLICATE);
+}
+
+#[test]
+fn a_first_fragment_is_compared_from_the_end_of_its_fragment_header() {
+    // A destination options header inside the fragmentable part, then eight octets of UDP.
+    let packet = |pad| {
+        let mut payload = frag(60, 0, true);
+        payload.extend([17, 0, 1, 4, pad, 0, 0, 0]);
+        payload.extend([0; 8]);
+        ip6(44, &payload)
+    };
+    let flags = run(&[packet(0), packet(0), packet(1)]);
+    assert_eq!(flags, [Flags::EMPTY, DUPLICATE, OVERLAP]);
+    // The next header of a first fragment is used in reassembly (RFC 8200 4.5).
+    let plain = |next_header| {
+        let mut payload = frag(next_header, 0, true);
+        payload.extend([0; 16]);
+        ip6(44, &payload)
+    };
+    assert_eq!(run(&[plain(17), plain(58)])[1], OVERLAP);
+}
+
+#[test]
+fn a_repeat_after_its_datagram_completed_is_still_a_duplicate() {
+    let [a, b] = [v4(7, 0, true, 8), v4(7, 1, false, 8)];
+    // Every packet seen twice, side by side or one datagram after the other.
+    assert_eq!(
+        run(&[a.clone(), a.clone(), b.clone(), b.clone()]),
+        [Flags::EMPTY, DUPLICATE, Flags::EMPTY, DUPLICATE]
+    );
+    assert_eq!(
+        run(&[a.clone(), b.clone(), a.clone(), b.clone()]),
+        [Flags::EMPTY, Flags::EMPTY, DUPLICATE, DUPLICATE]
+    );
+    // The repeat is remembered as a fragment too: what overlaps it is flagged.
+    assert_eq!(
+        run(&[a.clone(), b.clone(), a.clone(), changed(a.clone())])[3],
+        OVERLAP
+    );
+    // Another datagram under the same identification ends the memory of the first.
+    let other = changed(a.clone());
+    assert_eq!(
+        run(&[a.clone(), b.clone(), other, b.clone()]),
+        [Flags::EMPTY; 4]
+    );
+    // A datagram that overlapped itself and is seen again is a repeat, fragment by fragment.
+    let overlapped = [v4(7, 0, true, 16), v4(7, 1, true, 16), v4(7, 3, false, 8)];
+    assert_eq!(
+        run(&[overlapped.clone(), overlapped].concat()),
+        [
+            Flags::EMPTY,
+            OVERLAP,
+            Flags::EMPTY,
+            DUPLICATE,
+            DUPLICATE,
+            DUPLICATE
+        ]
+    );
+    // A repeat of the old one that overlaps what a new one has sent is an overlap.
+    let wide = v4(7, 0, true, 16);
+    let flags = run(&[wide.clone(), v4(7, 2, false, 8), v4(7, 1, true, 8), wide]);
+    assert_eq!(flags[3], OVERLAP);
+}
+
+#[test]
+fn a_repeat_that_is_not_captured_whole_cannot_be_proven() {
+    for mut packet in [v4(7, 1, true, 16), v6(1, true, 16)] {
+        packet.truncate(packet.len() - 1);
+        assert_eq!(run(&[packet.clone(), packet])[1], OVERLAP);
+    }
 }
 
 /// The first and second fragments overlap.
@@ -248,7 +352,7 @@ fn the_flow_view_flags_the_overlapping_packet() {
     }
     assert_eq!(
         flagged(&writer.into_inner()),
-        [false, true, false, true, false, false, true]
+        [false, true, false, true, false, false, false]
     );
 }
 
@@ -268,7 +372,13 @@ fn the_flow_view_keeps_interfaces_apart() {
             })
             .unwrap();
     }
-    assert_eq!(flagged(&writer.into_inner()), [false, false, true]);
+    let file = writer.into_inner();
+    assert_eq!(flagged(&file), [false; 3]);
+    let repeated: Vec<bool> = flow::packets(&file)
+        .unwrap()
+        .map(|p| p.unwrap().anomalies.net.contains(DUPLICATE))
+        .collect();
+    assert_eq!(repeated, [false, false, true]);
 }
 
 #[test]

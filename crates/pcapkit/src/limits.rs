@@ -16,6 +16,7 @@
 //! | [`MAX_EXT_HEADERS`] | 16 | fixed | [`net::Error::ChainTooDeep`](crate::net::Error::ChainTooDeep) |
 //! | [`MAX_TRACKED_DATAGRAMS`] | 1,024 | fixed | the oldest is forgotten, flagged |
 //! | [`MAX_RANGES_PER_DATAGRAM`] | 32 | fixed | the octets are not recorded, flagged |
+//! | [`MAX_DIGESTS_PER_DATAGRAM`] | 64 | fixed | a repeat of that fragment is flagged as an overlap |
 //!
 //! Each constant is also reachable where it is used (`pcap`, `pcapng`, `link`, `net::ip6`, `net::overlap`).
 //! Maxima that a protocol itself states, such as the largest IPv4 datagram, are not decisions of this crate and stay
@@ -66,6 +67,11 @@ pub const MAX_TRACKED_DATAGRAMS: usize = 1024;
 /// order or in reverse order need one; a sender leaving a gap after every fragment could otherwise make about four
 /// thousand. With [`MAX_TRACKED_DATAGRAMS`] this bounds the runs to 256 KiB.
 pub const MAX_RANGES_PER_DATAGRAM: usize = 32;
+
+/// The most fragments of one datagram the tracker can know again as exact repeats. A datagram of 65,535 octets cut
+/// for the IPv6 minimum MTU of 1,280 takes 54. The tracker keeps them for [`MAX_TRACKED_DATAGRAMS`] unfinished and
+/// as many finished datagrams, under 4 MiB together.
+pub const MAX_DIGESTS_PER_DATAGRAM: usize = 64;
 
 #[cfg(test)]
 mod tests {

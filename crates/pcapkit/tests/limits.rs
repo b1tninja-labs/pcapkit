@@ -28,6 +28,7 @@ fn the_defaults_and_the_old_paths_are_the_constants_of_limits() {
     assert_eq!(limits::MAX_EXT_HEADERS, 16);
     assert_eq!(limits::MAX_TRACKED_DATAGRAMS, 1024);
     assert_eq!(limits::MAX_RANGES_PER_DATAGRAM, 32);
+    assert_eq!(limits::MAX_DIGESTS_PER_DATAGRAM, 64);
 
     for options in [
         pcap::Options::strict(),
@@ -62,6 +63,10 @@ fn the_defaults_and_the_old_paths_are_the_constants_of_limits() {
     assert_eq!(
         net::overlap::MAX_RANGES_PER_DATAGRAM,
         limits::MAX_RANGES_PER_DATAGRAM
+    );
+    assert_eq!(
+        net::overlap::MAX_DIGESTS_PER_DATAGRAM,
+        limits::MAX_DIGESTS_PER_DATAGRAM
     );
 }
 
@@ -349,10 +354,48 @@ fn runs_at_the_tracker_cap_are_all_recorded_and_one_over_is_not() {
     // The last run at the cap was recorded.
     assert_eq!(
         observe(&mut tracker, &fragment(7, (cap - 1) * 2)),
-        Flags::OVERLAPPING_FRAGMENT
+        Flags::DUPLICATE_FRAGMENT
     );
     let over = fragment(7, cap * 2);
     for _ in 0..2 {
         assert_eq!(observe(&mut tracker, &over), Flags::FRAGMENT_STATE_DROPPED);
     }
+}
+
+#[test]
+fn digests_at_their_cap_tell_a_repeat_and_one_over_is_an_overlap() {
+    let cap = u16::try_from(limits::MAX_DIGESTS_PER_DATAGRAM).unwrap();
+    let mut tracker = OverlapTracker::new();
+    // Touching fragments, one run.
+    for at in 0..=cap {
+        assert_eq!(observe(&mut tracker, &fragment(7, at)), Flags::EMPTY);
+    }
+    assert_eq!(
+        observe(&mut tracker, &fragment(7, cap - 1)),
+        Flags::DUPLICATE_FRAGMENT
+    );
+    assert_eq!(
+        observe(&mut tracker, &fragment(7, cap)),
+        Flags::OVERLAPPING_FRAGMENT
+    );
+}
+
+#[test]
+fn completed_datagrams_are_remembered_up_to_the_tracker_cap() {
+    let cap = u16::try_from(limits::MAX_TRACKED_DATAGRAMS).unwrap();
+    let mut tracker = OverlapTracker::new();
+    // The last fragment of the datagram that `fragment(id, 0)` starts.
+    let last = |id: u16| {
+        let mut packet = ip4_with(17, 1, &[], &[0; 8]);
+        packet[4..6].copy_from_slice(&id.to_be_bytes());
+        packet
+    };
+    for id in 0..=cap {
+        assert_eq!(observe(&mut tracker, &fragment(id, 0)), Flags::EMPTY);
+        assert_eq!(observe(&mut tracker, &last(id)), Flags::EMPTY);
+    }
+    assert_eq!(tracker.tracked(), 0);
+    // The second oldest is still known; the oldest was forgotten and nothing is claimed about it.
+    assert_eq!(observe(&mut tracker, &last(1)), Flags::DUPLICATE_FRAGMENT);
+    assert_eq!(observe(&mut tracker, &last(0)), Flags::EMPTY);
 }

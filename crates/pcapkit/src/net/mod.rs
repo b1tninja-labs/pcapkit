@@ -11,6 +11,7 @@ mod decode;
 pub mod ip4;
 pub mod ip6;
 pub mod overlap;
+mod sha256;
 pub mod tcp;
 pub mod udp;
 
@@ -88,7 +89,7 @@ flags! {
     TCP_FRAGMENT_OFFSET_ONE = 14;
     /// The transport data is from a first fragment, so it may be only part of the datagram.
     INCOMPLETE = 15;
-    /// An IPv6 first fragment does not hold the whole header chain.
+    /// An IPv6 first fragment does not hold the whole header chain through the upper-layer header.
     INCOMPLETE_HEADER_CHAIN = 16;
     /// IPv6 extension headers are out of the recommended order or repeated more than recommended.
     EXT_ORDER = 17;
@@ -96,11 +97,15 @@ flags! {
     UNRECOGNISED_OPTION_ACTION = 18;
     /// A checksum was asked for and could not be checked.
     CHECKSUM_UNVERIFIABLE = 19;
-    /// The fragment shares an octet with an earlier one of its datagram. Only [`overlap::OverlapTracker`] sets it.
+    /// The fragment shares an octet with an earlier one of its datagram and is not an exact repeat of one. Only
+    /// [`overlap::OverlapTracker`] sets it.
     OVERLAPPING_FRAGMENT = 20;
     /// The overlap tracker reached a cap, so a missing [`Flags::OVERLAPPING_FRAGMENT`] no longer proves there is
     /// no overlap.
     FRAGMENT_STATE_DROPPED = 21;
+    /// The fragment repeats an earlier one of its datagram: same place, same M flag, same octets. Only
+    /// [`overlap::OverlapTracker`] sets it.
+    DUPLICATE_FRAGMENT = 22;
 }
 
 impl Flags {
