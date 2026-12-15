@@ -253,3 +253,43 @@ fn hostile_and_missing_files_fail_without_a_panic() {
         assert!(!out.exists(), "{file:?}");
     }
 }
+
+/// A capture whose last record header is cut short: it reads up to there and then fails.
+fn cut_capture() -> Vec<u8> {
+    let mut bytes = capture();
+    bytes.extend([0; 7]);
+    bytes
+}
+
+#[test]
+fn a_read_failure_names_the_file() {
+    let scratch = Scratch::new("named");
+    let file = scratch.file("cut.pcap", &cut_capture());
+    for command in ["info", "list"] {
+        let output = run(&[&command, &file]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.contains(&file.display().to_string()),
+            "{command}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_info_that_stopped_early_says_so_on_standard_output() {
+    let scratch = Scratch::new("partial");
+    let file = scratch.file("cut.pcap", &cut_capture());
+    let output = run(&[&"info", &file]);
+    assert_eq!(output.status.code(), Some(1));
+    // A report kept with `> report.txt` must not read as complete.
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("packets: 3"), "{stdout}");
+    assert!(
+        stdout.contains("incomplete: input ends inside a header"),
+        "{stdout}"
+    );
+    // A whole file has no such line.
+    let whole = scratch.file("whole.pcap", &capture());
+    assert!(!text(&run(&[&"info", &whole]).stdout).contains("incomplete"));
+}

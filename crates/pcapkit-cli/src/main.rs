@@ -40,6 +40,16 @@ enum Failure {
     Output(io::Error),
 }
 
+impl Failure {
+    /// Names the file a failure to read belongs to, so that a script over many files can tell which one.
+    fn in_file(self, path: &Path) -> Self {
+        match self {
+            Self::Run(message) => Self::Run(format!("{}: {message}", path.display())),
+            other => other,
+        }
+    }
+}
+
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Self::Output(error)
@@ -71,8 +81,10 @@ fn run(arguments: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     match args::parse(arguments).map_err(Failure::Usage)? {
         Command::Help => out.write_all(USAGE.as_bytes())?,
         Command::Version => writeln!(out, "pcapkit {}", env!("CARGO_PKG_VERSION"))?,
-        Command::Info(file) => report::info(&load(&file)?, out)?,
-        Command::List(file, ports) => report::list(&load(&file)?, &ports, out)?,
+        Command::Info(file) => report::info(&load(&file)?, out).map_err(|e| e.in_file(&file))?,
+        Command::List(file, ports) => {
+            report::list(&load(&file)?, &ports, out).map_err(|e| e.in_file(&file))?;
+        }
         Command::Convert {
             input,
             output,

@@ -20,6 +20,9 @@
 - `decode::layers` reports `BAD_LENGTH` rather than `TRUNCATED` when an IPv4 Total Length or IPv6 Payload Length
   exceeds the data of a frame that was captured whole. The flow view does not make that distinction.
 
+- `pcapkit info` and `pcapkit list` name the file in a read failure, and `info` prints an `incomplete:` line on
+  standard output when the file stopped reading before its end, so a saved report no longer looks whole.
+
 ### Tests
 
 - Eight tests close gaps found by breaking the reader and writer code on purpose.

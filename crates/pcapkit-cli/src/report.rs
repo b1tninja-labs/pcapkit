@@ -176,6 +176,10 @@ pub fn info(input: &[u8], out: &mut impl Write) -> Result<(), Failure> {
     writeln!(out, "earliest: {}", time_text(earliest))?;
     writeln!(out, "latest: {}", time_text(latest))?;
     writeln!(out, "packets with anomalies: {odd}")?;
+    if let Some(Failure::Run(message)) = &failure {
+        // The counts stop where the file stops reading, and a report kept from standard output must say so.
+        writeln!(out, "incomplete: {message}")?;
+    }
     failure.map_or(Ok(()), Err)
 }
 
