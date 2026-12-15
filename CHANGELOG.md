@@ -29,6 +29,11 @@
 
 - `net::tcp::Segment::header_len` and `options`, `net::ip6::ExtHeader::options` and `net::ip4::Packet::fragment_span`
   no longer panic, or overflow, on a value built by hand from the public fields; they answer with a length of zero or no options.
+- Audit of the network decoders against the primary texts. A second Destination Options header on one side of a
+  routing header sets `EXT_ORDER` (RFC 8200 4.1). A zero IPv6 Payload Length before a hop-by-hop header with no
+  well-formed Jumbo Payload option is `Error::BadLength`, not `UnsupportedJumbogram`, and a Jumbo Payload option beside
+  a non-zero Payload Length sets `BAD_LENGTH` (RFC 2675 3). An IPv4 Security, Stream Identifier or route option of
+  the wrong length sets `OPTION_BAD_SIZE` (RFC 791 3.1, erratum 716).
 
 ### Tests
 

@@ -32,6 +32,11 @@ const MAX_FLOW_LABEL: u32 = 0x000f_ffff;
 /// The Home Address destination option (RFC 6275 6.3).
 const OPT_HOME_ADDRESS: u8 = 0xc9;
 
+/// The Jumbo Payload option, which belongs in a hop-by-hop options header (RFC 2675 2).
+const OPT_JUMBO_PAYLOAD: u8 = 0xc2;
+/// Its Jumbo Payload Length must be greater than this (RFC 2675 2).
+const MAX_PAYLOAD_LENGTH: u32 = 65_535;
+
 /// The fields of the fixed header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -495,6 +500,8 @@ struct Walk {
     last_rank: u8,
     routing: u8,
     destination: u8,
+    /// Destination options headers behind a routing or fragment header.
+    late_destination: u8,
     fragment: Option<Fragment>,
     segments_left: u8,
     flags: Flags,
@@ -507,11 +514,18 @@ impl Walk {
             protocol::DESTINATION_OPTIONS => {
                 self.destination = self.destination.saturating_add(1);
                 let late = self.routing > 0 || self.fragment.is_some();
-                (if late { 4 } else { 1 }, self.destination > 2)
+                if late {
+                    self.late_destination = self.late_destination.saturating_add(1);
+                }
+                // At most twice, once on each side of a routing header (RFC 8200 4.1).
+                let repeated = self.destination > 2 || self.late_destination > 1;
+                (if late { 4 } else { 1 }, repeated)
             }
             protocol::IPV6_ROUTE => {
                 self.routing = self.routing.saturating_add(1);
-                (2, self.routing > 1)
+                // Two ahead of it are two in the position for one.
+                let early = self.destination.saturating_sub(self.late_destination);
+                (2, self.routing > 1 || early > 1)
             }
             protocol::IPV6_FRAGMENT => (3, self.fragment.is_some()),
             _ => (0, false),
@@ -531,6 +545,10 @@ impl Walk {
                 && option.data.len() == 16;
             if option.kind >> 6 != 0 && !home {
                 self.flags.insert(Flags::UNRECOGNISED_OPTION_ACTION);
+            }
+            // The Payload Length of a packet that gets here is not zero (RFC 2675 3).
+            if kind == protocol::HOP_BY_HOP && option.kind == OPT_JUMBO_PAYLOAD {
+                self.flags.insert(Flags::BAD_LENGTH);
             }
         }
     }
@@ -561,6 +579,41 @@ impl Walk {
     }
 }
 
+/// What a zero Payload Length ahead of a hop-by-hop header, with octets after the fixed header, is. A packet whose
+/// header holds a well-formed Jumbo Payload option is a jumbogram, which is not decoded; one whose header is whole and
+/// lacks the option, or has it with a length at or below 65,535 or with a data length other than four, is malformed
+/// (RFC 2675 2 and 3). A header that is cut short cannot be told apart, so it counts as a jumbogram.
+fn zero_length_hop_by_hop(after: &[u8]) -> Error {
+    let Some(data) = header_len(protocol::HOP_BY_HOP, after).and_then(|n| after.get(..n)) else {
+        return Error::UnsupportedJumbogram;
+    };
+    let mut flags = Flags::default();
+    let mut rest = &data[2..];
+    while let Some(option) = next_tlv(&mut rest, &mut flags) {
+        if option.kind != OPT_JUMBO_PAYLOAD {
+            continue;
+        }
+        return match <[u8; 4]>::try_from(option.data) {
+            Ok(length) if u32::from_be_bytes(length) > MAX_PAYLOAD_LENGTH => {
+                Error::UnsupportedJumbogram
+            }
+            _ => bad_zero_length(),
+        };
+    }
+    if flags.contains(Flags::OPTION_OVERRUN) {
+        Error::UnsupportedJumbogram
+    } else {
+        bad_zero_length()
+    }
+}
+
+const fn bad_zero_length() -> Error {
+    Error::BadLength {
+        layer: Layer::Ip6,
+        value: 0,
+    }
+}
+
 /// Decodes the IPv6 packet at the start of `bytes` and walks its extension headers.
 ///
 /// The walk ends at the first next-header value that is not a hop-by-hop, routing, fragment or
@@ -568,7 +621,8 @@ impl Walk {
 ///
 /// # Errors
 ///
-/// Fails on a bad fixed header, a jumbogram, a hop-by-hop header that is not first, more than
+/// Fails on a bad fixed header, a jumbogram, a zero payload length before a hop-by-hop header that does not make
+/// one (RFC 2675 3), a hop-by-hop header that is not first, more than
 /// [`MAX_EXT_HEADERS`] headers, or an extension header that is cut short. A first fragment whose
 /// chain is cut short is not an error: it sets [`Flags::INCOMPLETE_HEADER_CHAIN`].
 ///
@@ -580,7 +634,7 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
     let (header, after) = parse_header(bytes)?;
     let stated = usize::from(header.payload_length);
     if stated == 0 && header.next_header == protocol::HOP_BY_HOP && !after.is_empty() {
-        return Err(Error::UnsupportedJumbogram);
+        return Err(zero_length_hop_by_hop(after));
     }
     let mut walk = Walk::default();
     if stated > after.len() {
