@@ -203,7 +203,10 @@ pub fn losses(losses: Losses, out: &mut impl Write) -> Result<(), Failure> {
         writeln!(out, "timestamps were cut to nanoseconds")?;
     }
     if losses.fcs_length {
-        writeln!(out, "not carried over: the frame check sequence length")?;
+        writeln!(
+            out,
+            "not carried over: the frame check sequence length (the packets state more than one)"
+        )?;
     }
     Ok(())
 }

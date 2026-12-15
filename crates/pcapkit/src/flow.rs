@@ -26,7 +26,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 
@@ -627,7 +627,11 @@ pub struct Losses {
     pub drop_counts: u64,
     /// Timestamps in units that are not whole nanoseconds were cut to nanoseconds.
     pub timestamps_rounded: bool,
-    /// The frame check sequence length a pcap header stated.
+    /// The frame check sequence length could not be carried. It is carried when one length says it for every packet:
+    /// a pcap header's length becomes `if_fcslen`, and the `if_fcslen` of an interface or the `epb_flags` of its
+    /// packets becomes the pcap header's length. It is lost when the packets state different lengths (several
+    /// interfaces, or an override on some packets), when a length is not a whole number of 16-bit words or is more
+    /// than 15 of them, or when `if_fcslen` is one the reader cannot read.
     pub fcs_length: bool,
 }
 
@@ -770,7 +774,18 @@ fn to_pcapng(input: &[u8]) -> Result<Converted, ConvertError> {
         pcap::Resolution::Nanos => &nanoseconds,
         pcap::Resolution::Micros => &[],
     };
-    let interface = writer.interface(header.link_type(), header.snaplen, options)?;
+    // The length is in bits, as the draft's text says and as the reader reads any multiple of eight (a value
+    // of four alone is also read as octets). A pcap length is at most 15 words, so at most 240 bits.
+    let fcs_bits = header.fcs_len_words().map(|words| words * 16);
+    let fcs = fcs_bits.map(|bits| [bits]);
+    let mut interface_options = options.to_vec();
+    if let Some(value) = &fcs {
+        interface_options.push(pcapng::RawOption {
+            code: pcapng::OPT_IF_FCSLEN,
+            value,
+        });
+    }
+    let interface = writer.interface(header.link_type(), header.snaplen, &interface_options)?;
     let mut packets = 0;
     for record in records {
         let record = record?;
@@ -790,10 +805,7 @@ fn to_pcapng(input: &[u8]) -> Result<Converted, ConvertError> {
         format: Format::Pcapng,
         bytes: writer.into_inner(),
         packets,
-        losses: Losses {
-            fcs_length: header.fcs_len_words().is_some(),
-            ..Losses::default()
-        },
+        losses: Losses::default(),
     })
 }
 
@@ -810,7 +822,66 @@ struct Survey {
     used: BTreeSet<(u64, u32)>,
     /// Interfaces described, over all sections.
     described: u64,
+    /// What each interface's `if_fcslen` states, by (section, id), when it can be read.
+    interface_fcs: BTreeMap<(u64, u32), usize>,
+    /// The frame check sequence state of the first interface described.
+    first_fcs: Option<Fcs>,
+    /// The states the packets are in.
+    fcs_states: BTreeSet<Fcs>,
+    /// The lengths of packets whose `epb_flags` word says nothing else.
+    fcs_only_flags: Vec<usize>,
     losses: Losses,
+}
+
+/// What a pcapng file says of the frame check sequence of a packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fcs {
+    /// Nothing: no `if_fcslen` and no length in `epb_flags`.
+    Unstated,
+    /// This many octets.
+    Octets(usize),
+    /// An `if_fcslen` the reader cannot read.
+    Unusable,
+}
+
+impl Survey {
+    /// The pcap header's FCS length in words, when one says it for the whole file. Sets the loss, and takes the
+    /// options that the header now carries off the count of those lost, when it is carried.
+    fn settle_fcs(&mut self) -> Option<u8> {
+        let states = if self.fcs_states.is_empty() {
+            self.first_fcs.into_iter().collect()
+        } else {
+            self.fcs_states.clone()
+        };
+        let mut states = states.into_iter();
+        let (Some(only), None) = (states.next(), states.next()) else {
+            self.losses.fcs_length = true;
+            return None;
+        };
+        match only {
+            Fcs::Unstated => None,
+            Fcs::Octets(octets) if octets % 2 == 0 && octets / 2 <= 15 => {
+                let carried = self
+                    .used
+                    .iter()
+                    .filter(|key| self.interface_fcs.get(key) == Some(&octets))
+                    .count()
+                    + self.fcs_only_flags.iter().filter(|&&n| n == octets).count();
+                // With no packet, the first interface is the one that was used.
+                let carried = if self.used.is_empty() && self.first_fcs == Some(only) {
+                    1
+                } else {
+                    carried
+                };
+                self.losses.options = self.losses.options.saturating_sub(carried as u64);
+                u8::try_from(octets / 2).ok()
+            }
+            Fcs::Octets(_) | Fcs::Unusable => {
+                self.losses.fcs_length = true;
+                None
+            }
+        }
+    }
 }
 
 fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
@@ -844,7 +915,18 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                         ![pcapng::OPT_IF_TSRESOL, pcapng::OPT_IF_TSOFFSET].contains(&o.code)
                     })
                     .count() as u64;
-                interfaces.push((interface.snaplen, interface.resolution));
+                let usable = interface.fcs_len();
+                let state = match (interface.options.get(pcapng::OPT_IF_FCSLEN), usable) {
+                    (None, _) => Fcs::Unstated,
+                    (Some(_), Some(octets)) => Fcs::Octets(octets),
+                    (Some(_), None) => Fcs::Unusable,
+                };
+                found.first_fcs.get_or_insert(state);
+                if let Some(octets) = usable {
+                    let id = u32::try_from(interfaces.len()).unwrap_or(u32::MAX);
+                    found.interface_fcs.insert((sections, id), octets);
+                }
+                interfaces.push((interface.snaplen, interface.resolution, state));
             }
             pcapng::Block::EnhancedPacket(packet)
             | pcapng::Block::ObsoletePacket(pcapng::ObsoletePacket { packet, .. }) => {
@@ -862,7 +944,14 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                 let described = usize::try_from(packet.interface)
                     .ok()
                     .and_then(|id| interfaces.get(id));
-                if let Some(&(snaplen, resolution)) = described {
+                let interface_state = described.map_or(Fcs::Unstated, |&(_, _, state)| state);
+                found
+                    .fcs_states
+                    .insert(packet.fcs_len().map_or(interface_state, Fcs::Octets));
+                if let (Some(octets), true) = (packet.fcs_len(), packet.flags_are_only_fcs()) {
+                    found.fcs_only_flags.push(octets);
+                }
+                if let Some(&(snaplen, resolution, _)) = described {
                     found.snaplen = found.snaplen.max(snaplen);
                     found.unlimited |= snaplen == 0;
                     let units = resolution.units_per_second().unwrap_or(1);
@@ -883,7 +972,8 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
 }
 
 fn to_pcap(input: &[u8]) -> Result<Converted, ConvertError> {
-    let found = survey(input)?;
+    let mut found = survey(input)?;
+    let fcs_words = found.settle_fcs();
     let (link_type, snaplen) = match (found.link_type, found.first_interface) {
         (Some(link_type), _) => (link_type, if found.unlimited { 0 } else { found.snaplen }),
         (None, Some(first)) => first,
@@ -904,7 +994,11 @@ fn to_pcap(input: &[u8]) -> Result<Converted, ConvertError> {
     } else {
         pcap::Resolution::Micros
     };
-    let header = pcap::Header::new(byte_order, resolution, snaplen, link_type)?;
+    let mut header = pcap::Header::new(byte_order, resolution, snaplen, link_type)?;
+    if let Some(words) = fcs_words {
+        // `settle_fcs` gives at most 15.
+        header = header.with_fcs_len_words(words).unwrap_or(header);
+    }
     let mut writer = pcap::Writer::new(Vec::new(), header)?;
     let mut packets = 0;
     for packet in pcapng::Reader::new(input).packets() {
