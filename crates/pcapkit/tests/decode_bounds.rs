@@ -2,9 +2,9 @@
 
 mod net_common;
 
-use net_common::{ext, ip6};
+use net_common::{ext, ip4, ip6, udp};
 use pcapkit::link::{Protocol, Unsupported, ethernet};
-use pcapkit::net;
+use pcapkit::net::{self, Flags};
 
 fn frame(type_or_length: u16, data: &[u8]) -> Vec<u8> {
     let mut bytes = vec![2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1];
@@ -48,4 +48,24 @@ fn an_ipv6_chain_that_cannot_be_walked_still_ends_at_the_payload_length() {
     let mut jumbo = ip6(0, &ext(17, &[0xc2, 4, 0, 1, 0, 0]));
     jumbo[4..6].copy_from_slice(&[0, 0]);
     assert_eq!(net::decode(&jumbo, None).payload, &jumbo[40..]);
+}
+
+#[test]
+fn a_udp_length_beyond_the_stated_ip_payload_is_bad_in_a_cut_capture_too() {
+    // RFC 9868 10: the UDP Length is no larger than the IP transport payload, which the IP header states.
+    let mut long = udp(b"0123456789");
+    long[5] = 200;
+    let mut behind_options = ext(17, &[]);
+    behind_options.extend(&long);
+    for bytes in [ip4(17, &long), ip6(17, &long), ip6(60, &behind_options)] {
+        let flags = net::decode(&bytes[..bytes.len() - 3], None).flags;
+        assert!(
+            flags.contains(Flags::TRUNCATED | Flags::BAD_LENGTH),
+            "{flags:?}"
+        );
+    }
+    // A length the IP header allows is only cut short.
+    let bytes = ip4(17, &udp(b"0123456789"));
+    let flags = net::decode(&bytes[..bytes.len() - 3], None).flags;
+    assert_eq!(flags, Flags::TRUNCATED);
 }

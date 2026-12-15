@@ -111,7 +111,8 @@ fn v4<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     if packet.fragment.is_some_and(|f| f.offset != 0) {
         return;
     }
-    transport(out, header.protocol, packet.payload);
+    let stated = usize::from(header.total_length) - header.raw.len();
+    transport(out, header.protocol, packet.payload, stated);
     if verify {
         let conclusive = !header.has_unfinished_source_route();
         check(out, conclusive, |transport| match transport {
@@ -152,7 +153,8 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     if tcp_options_cut(&packet) {
         out.flags.insert(Flags::INCOMPLETE_HEADER_CHAIN);
     }
-    transport(out, packet.upper_protocol, packet.payload);
+    let stated = usize::from(packet.header.payload_length).saturating_sub(packet.extensions.len());
+    transport(out, packet.upper_protocol, packet.payload, stated);
     if verify && out.transport.is_some() {
         let Some(src) = packet.upper_layer_source() else {
             out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
@@ -195,17 +197,17 @@ fn tcp_options_cut(packet: &ip6::Packet<'_>) -> bool {
         .is_some_and(|&b| stated < usize::from(b >> 4) * 4)
 }
 
-/// Decodes the transport header of a packet that is whole or a first fragment.
-fn transport<'a>(out: &mut Layered<'a>, number: u8, segment: &'a [u8]) {
+/// Decodes the transport header of a packet that is whole or a first fragment. `stated` is the length of the IP
+/// payload according to the IP header, which is more than `segment` holds when the capture is short.
+fn transport<'a>(out: &mut Layered<'a>, number: u8, segment: &'a [u8], stated: usize) {
     let first_fragment = out.flags.contains(Flags::FRAGMENT);
     let parsed = match number {
         protocol::UDP => udp::parse(segment).map(|mut u| {
-            // Over a complete IP payload an over-long UDP Length is wrong, not a short capture.
-            if u.flags.contains(Flags::TRUNCATED)
-                && !first_fragment
-                && !out.flags.contains(Flags::TRUNCATED)
-            {
-                u.flags.remove(Flags::TRUNCATED);
+            // A UDP Length beyond the IP payload is wrong, and over a complete one not a short capture.
+            if !first_fragment && usize::from(u.length) > stated {
+                if !out.flags.contains(Flags::TRUNCATED) {
+                    u.flags.remove(Flags::TRUNCATED);
+                }
                 u.flags.insert(Flags::BAD_LENGTH);
             }
             (u.payload, u.flags, Transport::Udp(u))
