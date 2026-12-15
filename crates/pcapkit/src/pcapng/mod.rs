@@ -105,7 +105,7 @@ impl Default for Limits {
 }
 
 /// The byte order of a section, chosen by whoever wrote it (3.6.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Endian {
     /// Least significant octet first.
     Little,

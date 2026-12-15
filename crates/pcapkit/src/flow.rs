@@ -37,7 +37,7 @@ use crate::net::{self, IpVersion, Layered, Network, Transport, protocol, tcp, ud
 use crate::{LinkType, Timestamp, pcap, pcapng};
 
 /// A capture file format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     /// Classic pcap.
     Pcap,
@@ -208,7 +208,7 @@ impl fmt::Display for Anomalies {
 }
 
 /// Which way a packet goes, seen from one machine's MAC address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     /// The machine sent it.
     Sent,

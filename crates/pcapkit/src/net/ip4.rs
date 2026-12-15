@@ -233,7 +233,7 @@ impl Packet<'_> {
     /// The octets of the original payload this fragment states it carries.
     #[must_use]
     pub fn fragment_span(&self) -> Option<FragmentSpan> {
-        let stated = usize::from(self.header.total_length) - self.header.raw.len();
+        let stated = usize::from(self.header.total_length).saturating_sub(self.header.raw.len());
         self.fragment.map(|f| FragmentSpan {
             start: f.byte_offset(),
             len: u32::try_from(stated).unwrap_or(u32::MAX),

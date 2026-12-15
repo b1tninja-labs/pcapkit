@@ -33,7 +33,7 @@ It reads files of up to 1 GiB. Exit status is 0 on success, 1 on failure and 2 o
 ```rust
 use pcapkit::flow::{self, PortFilter};
 
-fn dhcp_packets(file: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn dhcp_packets(file: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     let mut ports = PortFilter::default();
     ports.udp.insert(67);
     for packet in flow::packets(file)? {

@@ -156,7 +156,7 @@ impl fmt::Debug for Flags {
 }
 
 /// The header an [`Error`] is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
     /// The IPv4 header.
     Ip4,

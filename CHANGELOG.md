@@ -9,6 +9,8 @@
   holds for every packet. `Losses::fcs_length` is now set only when it cannot be carried: lengths that differ between
   packets or interfaces, an odd number of octets, more than 15 words, or an unreadable `if_fcslen`.
   `pcap::Header::with_fcs_len_words`.
+- `Hash` for `flow::Format`, `flow::Direction`, `net::IpVersion`, `net::Layer`, `net::csum::Verdict` and `pcapng::Endian`;
+  `Default` and `Hash` for `net::tcp::Control`; `PartialEq` and `Eq` for `pcapng::PacketRecord`.
 
 ### Changed
 
@@ -20,9 +22,16 @@
 - `decode::layers` reports `BAD_LENGTH` rather than `TRUNCATED` when an IPv4 Total Length or IPv6 Payload Length
   exceeds the data of a frame that was captured whole. The flow view does not make that distinction.
 
+### Fixed
+
+- `net::tcp::Segment::header_len` and `options`, `net::ip6::ExtHeader::options` and `net::ip4::Packet::fragment_span`
+  no longer panic, or overflow, on a value built by hand from the public fields; they answer with a length of zero or no options.
+
 ### Tests
 
 - Eight tests close gaps found by breaking the reader and writer code on purpose.
+- The README example is compiled and run, and checked against the README text (`tests/readme_example.rs`); `tests/public_values.rs`
+  covers values built by hand.
 
 ## 0.1.1 (2026-12-14)
 

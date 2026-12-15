@@ -14,7 +14,7 @@ pub const MAX_HEADER_LEN: usize = 60;
 pub const MAX_WINDOW_SHIFT: u8 = 14;
 
 /// The eight control bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Control(pub u8);
 
 impl Control {
@@ -134,14 +134,17 @@ impl<'a> Segment<'a> {
     /// The header length the data offset states, in octets.
     #[must_use]
     pub fn header_len(&self) -> usize {
-        self.raw.len() - self.payload.len()
+        self.raw.len().saturating_sub(self.payload.len())
     }
 
     /// The options in order. The walk stops at a malformed one.
     #[must_use]
     pub fn options(&self) -> Options<'a> {
         Options {
-            rest: &self.raw[MIN_HEADER_LEN..self.header_len()],
+            rest: self
+                .raw
+                .get(MIN_HEADER_LEN..self.header_len())
+                .unwrap_or_default(),
         }
     }
 }

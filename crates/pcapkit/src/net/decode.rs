@@ -3,7 +3,7 @@
 use super::{Error, Flags, csum, ip4, ip6, protocol, tcp, udp};
 
 /// The IP version a caller expects, for example from the link-layer protocol field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IpVersion {
     /// IPv4.
     V4,
