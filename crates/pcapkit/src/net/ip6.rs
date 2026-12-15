@@ -438,10 +438,14 @@ impl Walk {
         self.last_rank = rank;
     }
 
-    fn options(&mut self, data: &[u8]) {
+    fn options(&mut self, kind: u8, data: &[u8]) {
         let mut rest = &data[2..];
         while let Some(option) = next_tlv(&mut rest, &mut self.flags) {
-            if option.kind >> 6 != 0 {
+            // [`Packet::upper_layer_source`] reads the Home Address option, so it is not unrecognised.
+            let home = kind == protocol::DESTINATION_OPTIONS
+                && option.kind == OPT_HOME_ADDRESS
+                && option.data.len() == 16;
+            if option.kind >> 6 != 0 && !home {
                 self.flags.insert(Flags::UNRECOGNISED_OPTION_ACTION);
             }
         }
@@ -524,7 +528,7 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
             protocol::IPV6_FRAGMENT => walk.fragment(data, at, stated),
             protocol::IPV6_ROUTE if data[3] != 0 => walk.segments_left = data[3],
             protocol::IPV6_ROUTE => {}
-            _ => walk.options(data),
+            _ => walk.options(kind, data),
         }
         kind = data[0];
         at += need;
