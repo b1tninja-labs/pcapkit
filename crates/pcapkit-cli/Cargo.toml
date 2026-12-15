@@ -19,7 +19,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-pcapkit = { path = "../pcapkit", version = "0.1.0" }
+pcapkit = { path = "../pcapkit", version = "0.1.1" }
 
 [lints]
 workspace = true
