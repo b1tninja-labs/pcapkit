@@ -265,3 +265,22 @@ fn a_time_with_a_second_of_nanoseconds_has_no_ticks() {
         ErrorKind::TimestampRange { interface: 0 }
     );
 }
+
+#[test]
+fn a_packet_of_the_interface_snaplen_is_written_and_one_more_octet_is_not() {
+    let mut writer = Writer::new(Vec::new(), Endian::Little, &[]).unwrap();
+    writer.interface(LinkType(1), 8, &[]).unwrap();
+    writer.packet(&record(0, &[1; 8])).unwrap();
+    let before = writer.into_inner().len();
+    let mut writer = Writer::new(Vec::new(), Endian::Little, &[]).unwrap();
+    writer.interface(LinkType(1), 8, &[]).unwrap();
+    let error = writer.packet(&record(0, &[1; 9])).unwrap_err();
+    assert!(matches!(
+        error,
+        WriteError::Invalid(ErrorKind::BadCapturedLength {
+            captured: 9,
+            room: 8
+        })
+    ));
+    assert!(writer.into_inner().len() < before);
+}

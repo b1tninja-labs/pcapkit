@@ -244,3 +244,53 @@ fn a_failed_sink_stops_the_writer() {
         Err(WriteError::Poisoned)
     ));
 }
+
+#[test]
+fn needed_counts_what_is_already_held_of_a_record_header() {
+    let file = sample(false, false);
+    let mut reader = StreamReader::new(Options::strict());
+    reader.push(&file[..24 + 5]);
+    assert_eq!(reader.next_record(), Ok(None));
+    assert_eq!(reader.needed(), 11);
+    reader.push(&file[24 + 5..24 + 16 + 2]);
+    assert_eq!(reader.next_record(), Ok(None));
+    assert_eq!(reader.needed(), 3);
+    let mut fresh = StreamReader::new(Options::strict());
+    fresh.push(&file[..24 - 1]);
+    assert_eq!(fresh.needed(), 1);
+}
+
+#[test]
+fn nothing_pushed_after_finish_is_read() {
+    let file = sample(false, false);
+    let mut reader = StreamReader::new(Options::strict());
+    reader.push(&file[..24]);
+    reader.finish();
+    reader.push(&file[24..]);
+    assert_eq!(reader.next_record(), Ok(None));
+    assert_eq!(reader.needed(), 0);
+}
+
+#[test]
+fn a_record_of_the_snaplen_is_written_and_one_more_octet_is_not() {
+    let mut writer = Writer::new(Vec::new(), header(8)).unwrap();
+    writer.write_record(time(1, 0), 8, &[7; 8]).unwrap();
+    assert!(matches!(
+        writer.write_record(time(1, 0), 9, &[7; 9]),
+        Err(WriteError::ExceedsSnapLen { len: 9, snaplen: 8 })
+    ));
+    let file = writer.into_inner();
+    assert_eq!(file.len(), 24 + 16 + 8);
+}
+
+#[test]
+fn a_chunk_pushed_after_a_stream_error_is_dropped_not_kept() {
+    let mut reader = StreamReader::new(Options::strict());
+    reader.push(b"junk");
+    let error = reader.next_record().unwrap_err();
+    let before = format!("{reader:?}").len();
+    reader.push(&vec![0xAA; 20_000]);
+    assert_eq!(reader.next_record(), Err(error));
+    // The buffer is part of the debug output: it must not have grown by the chunk.
+    assert!(format!("{reader:?}").len() < before + 1_000);
+}

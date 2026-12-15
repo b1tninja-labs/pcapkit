@@ -92,3 +92,15 @@ fn an_error_is_repeated_and_later_input_is_ignored() {
     assert_eq!(feeder.next_block(), Err(first));
     assert_eq!(feeder.finish(), Err(first));
 }
+
+#[test]
+fn a_chunk_pushed_after_an_error_is_dropped_not_kept() {
+    let mut feeder = Feeder::new();
+    feeder.push(&[1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0]);
+    let error = feeder.next_block().unwrap_err();
+    let before = format!("{feeder:?}").len();
+    feeder.push(&vec![0xAA; 20_000]);
+    assert_eq!(feeder.next_block().unwrap_err(), error);
+    // The buffer is part of the debug output: it must not have grown by the chunk.
+    assert!(format!("{feeder:?}").len() < before + 1_000);
+}
