@@ -2,7 +2,7 @@
 
 mod net_common;
 
-use net_common::{ext, ip4, ip6, udp};
+use net_common::{SRC6, ext, ip4, ip6, seal6, udp};
 use pcapkit::link::{Protocol, Unsupported, ethernet};
 use pcapkit::net::{self, Flags};
 
@@ -68,4 +68,23 @@ fn a_udp_length_beyond_the_stated_ip_payload_is_bad_in_a_cut_capture_too() {
     let bytes = ip4(17, &udp(b"0123456789"));
     let flags = net::decode(&bytes[..bytes.len() - 3], None).flags;
     assert_eq!(flags, Flags::TRUNCATED);
+}
+
+#[test]
+fn a_home_address_option_is_not_an_unrecognised_option() {
+    // RFC 8200 4.2: the action bits are for a node that does not recognise the type.
+    let mut option = vec![0xc9, 16];
+    option.extend(SRC6);
+    let flags = |kind: u8, option: &[u8]| {
+        let mut payload = ext(17, option);
+        payload.extend(seal6(17, udp(b"mobile"), 6));
+        net::decode(&ip6(kind, &payload), None).flags
+    };
+    assert_eq!(flags(60, &option), Flags::EMPTY);
+    // It belongs to destination options and is sixteen octets (RFC 6275 6.3).
+    assert_eq!(flags(0, &option), Flags::UNRECOGNISED_OPTION_ACTION);
+    assert_eq!(
+        flags(60, &[0xc9, 2, 0, 0]),
+        Flags::UNRECOGNISED_OPTION_ACTION
+    );
 }
