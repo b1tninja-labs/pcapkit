@@ -241,3 +241,24 @@ fn link_types_are_named_or_preserved() {
         assert_eq!(name.0, number);
     }
 }
+
+#[test]
+fn the_largest_link_type_that_fits_is_kept_and_the_next_is_refused() {
+    let header = Header::new(ByteOrder::Little, Resolution::Micros, 1, LinkType(65_535)).unwrap();
+    assert_eq!(header.link_type(), LinkType(65_535));
+    assert_eq!(header.encode()[20..24], [0xFF, 0xFF, 0, 0]);
+    assert!(Header::new(ByteOrder::Little, Resolution::Micros, 1, LinkType(65_536)).is_err());
+}
+
+#[test]
+fn a_timestamp_takes_nanoseconds_below_one_second_only() {
+    assert_eq!(
+        Timestamp::new(7, 999_999_999),
+        Some(Timestamp {
+            secs: 7,
+            nanos: 999_999_999
+        })
+    );
+    assert_eq!(Timestamp::new(7, 1_000_000_000), None);
+    assert_eq!(Timestamp::new(7, u32::MAX), None);
+}
