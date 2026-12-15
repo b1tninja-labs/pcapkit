@@ -9,7 +9,7 @@ use super::{
 use crate::{LinkType, Timestamp};
 
 /// A packet for an Enhanced Packet Block (4.3).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketRecord<'a> {
     /// An id returned by [`Writer::interface`] in the current section.
     pub interface: u32,

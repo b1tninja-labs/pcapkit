@@ -163,7 +163,11 @@ impl<'a> ExtHeader<'a> {
             protocol::HOP_BY_HOP | protocol::DESTINATION_OPTIONS
         );
         Options {
-            rest: if has_options { &self.data[2..] } else { &[] },
+            rest: if has_options {
+                self.data.get(2..).unwrap_or_default()
+            } else {
+                &[]
+            },
         }
     }
 }

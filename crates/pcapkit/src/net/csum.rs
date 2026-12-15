@@ -85,7 +85,7 @@ pub fn verify_transport_v6(src: [u8; 16], dst: [u8; 16], next_header: u8, segmen
 }
 
 /// The outcome of checking a UDP checksum, where zero has a meaning of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Verdict {
     /// The checksum matches.
     Valid,
