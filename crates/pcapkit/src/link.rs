@@ -285,7 +285,11 @@ fn protocol_of(type_or_length: u16, data: &[u8]) -> Protocol {
     match type_or_length {
         ethertype::IPV4 => Protocol::Ipv4,
         ethertype::IPV6 => Protocol::Ipv6,
-        0..=MAX_LENGTH_FIELD | ethertype::LLC => Protocol::Unsupported(llc(data)),
+        // A length field bounds the LLC header: what follows that many octets is padding.
+        0..=MAX_LENGTH_FIELD => {
+            Protocol::Unsupported(llc(data.get(..usize::from(type_or_length)).unwrap_or(data)))
+        }
+        ethertype::LLC => Protocol::Unsupported(llc(data)),
         MIN_ETHERTYPE.. => Protocol::Unsupported(Unsupported::EtherType(type_or_length)),
         _ => Protocol::Unsupported(Unsupported::UndefinedType(type_or_length)),
     }
