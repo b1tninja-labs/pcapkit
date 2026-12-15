@@ -119,8 +119,9 @@ fn ip6_ext_order_and_unknown_option_are_flagged_not_rejected() {
 
 #[test]
 fn ip6_routing_with_segments_left_makes_checksum_unverifiable() {
+    // The checksum is present: it is a zero one that is wrong whatever the destination (net_flags.rs).
     let mut chain = routing(17, 1);
-    chain.extend(udp(b"q"));
+    chain.extend(net_common::seal6(17, udp(b"q"), 6));
     let bytes = ip6(43, &chain);
     let view = net::decode_verifying(&bytes, None);
     assert_eq!(view.flags, Flags::CHECKSUM_UNVERIFIABLE);

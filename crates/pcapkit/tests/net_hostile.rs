@@ -128,8 +128,12 @@ fn hostile_hdrlen_udp() {
     segment[4..6].copy_from_slice(&200u16.to_be_bytes());
     let bytes = ip4(17, &segment);
     let view = exercise(&bytes);
-    assert_eq!(view.flags, Flags::BAD_LENGTH | Flags::CHECKSUM_UNVERIFIABLE);
+    // The checksum field is zero: none was generated, so there is nothing to verify (RFC 768).
+    assert_eq!(view.flags, Flags::BAD_LENGTH);
     assert_eq!(view.payload, b"abcd");
+    let bytes = ip4(17, &seal4(17, segment, 6));
+    let view = exercise(&bytes);
+    assert_eq!(view.flags, Flags::BAD_LENGTH | Flags::CHECKSUM_UNVERIFIABLE);
 }
 
 #[test]

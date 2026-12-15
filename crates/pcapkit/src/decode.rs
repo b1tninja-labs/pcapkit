@@ -82,8 +82,9 @@ impl<'a> Captured<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Anomalies {
     /// The flags of the network and transport decoders. [`Flags::TRUNCATED`] is also set when fewer octets were
-    /// captured than the packet had, and [`Flags::BAD_LENGTH`] when the length field of a whole frame states more
-    /// data than it holds.
+    /// captured than the packet had, and [`Flags::BAD_LENGTH`] when a length field of a whole frame (the link
+    /// layer's, the IPv4 Total Length or the IPv6 Payload Length) states more data than it holds. Neither flag
+    /// is set for a first fragment merely because its UDP Length is more than the fragment holds.
     pub flags: Flags,
     /// Why the link layer could not be read.
     pub link_error: Option<link::Error>,
@@ -217,7 +218,14 @@ pub fn layers(captured: Captured<'_>) -> Layers<'_> {
         if let Some(version) = version {
             let layered = net::decode_verifying(body, Some(version));
             payload = layered.payload;
-            anomalies.flags.insert(layered.flags);
+            let mut net_flags = layered.flags;
+            // A length that claims more than a whole frame holds is wrong; only a frame that was cut can be
+            // short of what a right length states.
+            if !short && net_flags.contains(Flags::TRUNCATED) {
+                net_flags.remove(Flags::TRUNCATED);
+                net_flags.insert(Flags::BAD_LENGTH);
+            }
+            anomalies.flags.insert(net_flags);
             anomalies.net_error = layered.error;
             ip = Some(layered);
         }

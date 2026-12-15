@@ -113,7 +113,8 @@ fn v4<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     }
     let stated = usize::from(header.total_length) - header.raw.len();
     transport(out, header.protocol, packet.payload, stated);
-    if verify {
+    // A zero UDP checksum says none was generated (RFC 768): there is nothing to verify, cut or whole.
+    if verify && !has_zero_udp_checksum(out) {
         let conclusive = !header.has_unfinished_source_route();
         check(out, conclusive, |transport| match transport {
             Transport::Udp(u) => {
@@ -152,7 +153,11 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     }
     let stated = usize::from(packet.header.payload_length).saturating_sub(packet.extensions.len());
     transport(out, packet.upper_protocol, packet.payload, stated);
-    if verify && out.transport.is_some() {
+    if verify && has_zero_udp_checksum(out) {
+        // RFC 8200 8.1: a receiver discards it, so no source, destination, cut or fragment can redeem it. The
+        // tunnel zero-checksum mode (RFC 6936) is not implemented.
+        out.flags.insert(Flags::BAD_CHECKSUM);
+    } else if verify && out.transport.is_some() {
         let Some(src) = packet.upper_layer_source() else {
             out.flags.insert(Flags::CHECKSUM_UNVERIFIABLE);
             return;
@@ -165,13 +170,15 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
                 return;
             }
         };
-        // A zero UDP checksum is wrong whatever the destination is.
-        let zero = matches!(&out.transport, Some(Transport::Udp(u)) if u.checksum == 0);
-        check(out, conclusive || zero, |transport| match transport {
+        check(out, conclusive, |transport| match transport {
             Transport::Udp(u) => csum::udp_v6(src, dst, u.raw) == csum::Verdict::Valid,
             Transport::Tcp(t) => csum::verify_transport_v6(src, dst, protocol::TCP, t.raw),
         });
     }
+}
+
+fn has_zero_udp_checksum(out: &Layered<'_>) -> bool {
+    matches!(&out.transport, Some(Transport::Udp(u)) if u.checksum == 0)
 }
 
 /// Decodes the transport header of a packet that is whole or a first fragment. `stated` is the length of the IP
@@ -180,12 +187,15 @@ fn transport<'a>(out: &mut Layered<'a>, number: u8, segment: &'a [u8], stated: u
     let first_fragment = out.flags.contains(Flags::FRAGMENT);
     let parsed = match number {
         protocol::UDP => udp::parse(segment).map(|mut u| {
-            // A UDP Length beyond the IP payload is wrong, and over a complete one not a short capture.
-            if !first_fragment && usize::from(u.length) > stated {
+            // A UDP Length beyond the IP payload is wrong, and over a complete one not a short capture. A first
+            // fragment holds only the start of the datagram, so there it is neither.
+            if usize::from(u.length) > stated {
                 if !out.flags.contains(Flags::TRUNCATED) {
                     u.flags.remove(Flags::TRUNCATED);
                 }
-                u.flags.insert(Flags::BAD_LENGTH);
+                if !first_fragment {
+                    u.flags.insert(Flags::BAD_LENGTH);
+                }
             }
             (u.payload, u.flags, Transport::Udp(u))
         }),

@@ -89,7 +89,9 @@ fn the_network_layer_never_reads_the_frame_check_sequence() {
         panic!("no IPv4");
     };
     assert_eq!(v4.payload, &packet[20..]);
-    assert!(got.anomalies.flags.contains(Flags::TRUNCATED));
+    // The frame is whole, so what the total length claims is wrong, not missing (RFC 791 3.1).
+    assert!(got.anomalies.flags.contains(Flags::BAD_LENGTH));
+    assert!(!got.anomalies.flags.contains(Flags::TRUNCATED));
 
     // Data of a type that is not decoded, and of a link type that is not decoded, excludes it too.
     let arp = with_fcs(ether(0x0806, b"arp"));
@@ -374,5 +376,27 @@ fn no_mutation_panics() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn an_ip_length_beyond_the_data_is_bad_in_a_whole_frame_and_truncated_in_a_cut_one() {
+    // RFC 791 3.1: Total Length is the datagram's length; RFC 8200 3: Payload Length is what follows the header.
+    let mut v4 = good_udp();
+    v4[2..4].copy_from_slice(&200u16.to_be_bytes());
+    let mut v6 = ip6(17, &seal6(17, udp(b"six"), 6));
+    v6[4..6].copy_from_slice(&200u16.to_be_bytes());
+    for (kind, packet) in [(0x0800, v4), (0x86DD, v6)] {
+        let bytes = ether(kind, &packet);
+        let got = layers(Captured::new(ETHERNET, &bytes));
+        assert!(got.anomalies.flags.contains(Flags::BAD_LENGTH), "{kind:x}");
+        assert!(!got.anomalies.flags.contains(Flags::TRUNCATED), "{kind:x}");
+
+        // The same bytes of a frame that had more: the capture was cut and the length may be right.
+        let mut cut = Captured::new(ETHERNET, &bytes);
+        cut.original_len = 214;
+        let got = layers(cut);
+        assert!(got.anomalies.flags.contains(Flags::TRUNCATED), "{kind:x}");
+        assert!(!got.anomalies.flags.contains(Flags::BAD_LENGTH), "{kind:x}");
     }
 }
