@@ -405,3 +405,59 @@ fn tcp_options_cut_off_an_ipv6_first_fragment_are_flagged() {
     payload.resize(8 + 24, 0x80);
     assert!(!net::decode(&ip6(44, &payload), None).flags.contains(chain));
 }
+
+#[test]
+fn a_fragment_header_after_the_fragmenting_one_does_not_move_where_the_data_begins() {
+    // The first header cuts the datagram up, the second says nothing of it: both fragments' data starts after the
+    // first, so the 24 octets after it are octets 0..24, and a later fragment at 16 overlaps them.
+    let payload = [frag(44, 0, true), frag(17, 0, false), vec![0; 16]].concat();
+    let flags = run(&[ip6(44, &payload), v6(2, false, 8)]);
+    assert_eq!(flags, [Flags::EMPTY, OVERLAP]);
+}
+
+#[test]
+fn a_repeat_of_a_later_ipv6_fragment_is_known_by_its_octets_not_its_next_header() {
+    // Only the first fragment's Next Header is part of what is compared (the protocol of the datagram).
+    let at = |next_header| ip6(44, &[frag(next_header, 2, true), vec![0; 8]].concat());
+    assert_eq!(run(&[at(17), at(6)]), [Flags::EMPTY, DUPLICATE]);
+}
+
+#[test]
+fn the_first_fragment_to_state_the_end_of_a_datagram_decides_it() {
+    let mut tracker = OverlapTracker::new();
+    // Two fragments claim to be the last: one ends at 16, the other at 24.
+    assert_eq!(observe(&mut tracker, &v4(7, 1, false, 8)), Flags::EMPTY);
+    assert_eq!(observe(&mut tracker, &v4(7, 2, false, 8)), Flags::EMPTY);
+    // Octets 0..24 are all there, but they do not end where the first one said.
+    assert_eq!(observe(&mut tracker, &v4(7, 0, true, 8)), Flags::EMPTY);
+    assert_eq!(tracker.tracked(), 1);
+}
+
+#[test]
+fn a_repeat_of_the_last_fragment_of_an_unfinished_datagram_is_a_duplicate() {
+    // Octets 8..16 with no more to come, the first eight never seen.
+    let last = v4(7, 1, false, 8);
+    assert_eq!(run(&[last.clone(), last]), [Flags::EMPTY, DUPLICATE]);
+}
+
+#[test]
+fn a_datagram_finished_twice_is_held_once_and_the_cap_forgets_the_oldest_of_the_others() {
+    let mut tracker = OverlapTracker::new();
+    let finish = |tracker: &mut OverlapTracker, id: u16| {
+        let first = observe(tracker, &v4(id, 0, true, 8));
+        let last = observe(tracker, &v4(id, 1, false, 8));
+        (first, last)
+    };
+    assert_eq!(finish(&mut tracker, 7), (Flags::EMPTY, Flags::EMPTY));
+    // Seen again whole: the first one is replaced, not kept beside it.
+    assert_eq!(finish(&mut tracker, 7), (DUPLICATE, DUPLICATE));
+    for id in 100..100 + 1023 {
+        finish(&mut tracker, id);
+    }
+    // One more finished datagram makes the cap forget the oldest, which is 7; and one more, the next, 100.
+    finish(&mut tracker, 2000);
+    assert_eq!(observe(&mut tracker, &v4(7, 0, true, 8)), Flags::EMPTY);
+    finish(&mut tracker, 2001);
+    assert_eq!(observe(&mut tracker, &v4(100, 0, true, 8)), Flags::EMPTY);
+    assert_eq!(observe(&mut tracker, &v4(101, 0, true, 8)), DUPLICATE);
+}

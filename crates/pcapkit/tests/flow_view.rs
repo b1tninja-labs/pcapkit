@@ -286,3 +286,21 @@ fn timestamps_convert_with_checked_arithmetic() {
     assert_eq!(malformed.checked_duration_since(at(0, 0)), None);
     assert_eq!(at(9, 0).checked_duration_since(malformed), None);
 }
+
+#[test]
+fn a_subsecond_value_out_of_range_is_a_bad_timestamp_and_not_a_cut_packet() {
+    let file = pcap_file(&[discover(), discover()]);
+    let mut bad = file.clone();
+    // The first record header follows the 24 octet file header: seconds, then microseconds.
+    bad[28..32].copy_from_slice(&1_000_000u32.to_le_bytes());
+    assert!(flow::packets(&bad).unwrap().next().unwrap().is_err());
+    let packets: Vec<_> = flow::packets_lenient(&bad)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(packets[0].time, None);
+    assert!(packets[0].anomalies.bad_timestamp);
+    assert!(!packets[0].anomalies.cut_short);
+    assert!(packets[0].anomalies.to_string().contains("bad timestamp"));
+    assert!(!packets[1].anomalies.bad_timestamp);
+}
