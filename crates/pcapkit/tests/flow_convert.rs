@@ -208,3 +208,19 @@ fn a_captured_length_above_the_original_or_the_snaplen_is_an_error_or_a_flag() {
         assert!(pcapng::Reader::new(&lying(e, 5, 5)).all(|b| b.is_ok()));
     }
 }
+
+#[test]
+fn the_largest_snapshot_length_of_the_interfaces_used_is_kept() {
+    let e = Endian::Little;
+    // The interface used last has the smaller one.
+    let file = [
+        shb(e),
+        idb(e, 1, 200, &[]),
+        idb(e, 1, 100, &[]),
+        epb(e, 0, 1_000_000, b"a", &[]),
+        epb(e, 1, 2_000_000, b"b", &[]),
+    ]
+    .concat();
+    let got = flow::convert(&file).unwrap();
+    assert_eq!(Reader::new(&got.bytes).unwrap().header().snaplen, 200);
+}

@@ -119,6 +119,10 @@ fn what_is_not_decoded_is_reported_with_its_number() {
     assert_eq!(unsupported(9, &snap), ip);
     assert_eq!(unsupported(0x8870, &snap), ip);
     assert_eq!(unsupported(7, &snap[..7]), Unsupported::Llc);
+    // Control 3 is what makes it SNAP.
+    let mut other = snap;
+    other[2] = 1;
+    assert_eq!(unsupported(9, &other), Unsupported::Llc);
 }
 
 #[test]
@@ -149,4 +153,18 @@ fn every_mutation_of_a_tagged_frame_is_read_or_refused() {
             }
         }
     }
+}
+
+#[test]
+fn a_tag_cut_short_says_how_much_the_header_through_that_tag_needs() {
+    let tags = [(0x8100, 1), (0x88A8, 2)];
+    let bytes = frame(SERVER, CLIENT, &tags, 0x0800, b"");
+    // Fourteen octets, then four for each tag the type field names.
+    for (have, need) in (14..18).zip([18; 4]).chain((18..22).zip([22; 4])) {
+        assert_eq!(
+            ethernet(&bytes[..have]),
+            Err(Error::Truncated { need, have })
+        );
+    }
+    assert!(ethernet(&bytes).is_ok());
 }

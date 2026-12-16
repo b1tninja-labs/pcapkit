@@ -55,6 +55,7 @@
 ### Tests
 
 - Eight tests close gaps found by breaking the reader and writer code on purpose.
+- Thirty-three tests close gaps found by breaking the network, transport, overlap, link and flow code on purpose (180 mutations, 39 survived, 37 now fail a test and 2 are equivalent); most are in `tests/net_boundaries.rs`.
 - The README example is compiled and run, and checked against the README text (`tests/readme_example.rs`); `tests/public_values.rs`
   covers values built by hand.
 
