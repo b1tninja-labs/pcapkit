@@ -284,3 +284,62 @@ fn a_packet_of_the_interface_snaplen_is_written_and_one_more_octet_is_not() {
     ));
     assert!(writer.into_inner().len() < before);
 }
+
+/// The packet of a writer with one interface, carrying `options`.
+fn write_with(options: &[RawOption<'_>]) -> Result<(), WriteError> {
+    let mut writer = Writer::new(Vec::new(), Endian::Little, &[]).unwrap();
+    writer.interface(LinkType(1), 0, &[]).unwrap();
+    writer.packet(&PacketRecord {
+        options,
+        ..record(0, b"abcd")
+    })
+}
+
+/// draft-ietf-opsawg-pcapng-06, 3.5: a writer MUST NOT write an option with an invalid length, and 4.3 gives the
+/// length of `epb_hash` as "variable, minimum hash type-dependent": CRC32 and Toeplitz are 4 octets, MD-5 16 and
+/// SHA-1 20, after the algorithm octet. `epb_verdict` (4.3) likewise: the two Linux verdicts hold a 64-bit value.
+#[test]
+fn a_hash_or_verdict_shorter_than_its_type_needs_is_not_written() {
+    let cases: [(u16, u8, usize); 6] = [
+        (3, 2, 4),
+        (3, 5, 4),
+        (3, 3, 16),
+        (3, 4, 20),
+        (7, 1, 8),
+        (7, 2, 8),
+    ];
+    for (code, kind, size) in cases {
+        let mut value = vec![kind];
+        value.extend(vec![0; size]);
+        let ok = [option(code, &value)];
+        write_with(&ok).unwrap_or_else(|e| panic!("{code} type {kind} in full: {e}"));
+        let short = [option(code, &value[..value.len() - 1])];
+        assert!(
+            matches!(
+                write_with(&short),
+                Err(WriteError::Invalid(ErrorKind::BadOption { .. }))
+            ),
+            "{code} type {kind} one octet short"
+        );
+    }
+    // An algorithm or verdict type the draft gives no size for has only the type octet to check.
+    write_with(&[option(3, &[0]), option(7, &[0]), option(3, &[9, 1])]).unwrap();
+    assert!(write_with(&[option(3, b"")]).is_err());
+}
+
+/// draft-ietf-opsawg-pcapng-06, 4.3.1: bits 12 to 15 of the `epb_flags` word are "MUST be set to zero".
+#[test]
+fn an_epb_flags_word_with_reserved_bits_set_is_not_written() {
+    for bit in 12..16 {
+        let word = (1u32 << bit).to_le_bytes();
+        assert!(
+            matches!(
+                write_with(&[option(2, &word)]),
+                Err(WriteError::Invalid(ErrorKind::BadOption { code: 2, .. }))
+            ),
+            "bit {bit}"
+        );
+    }
+    let allowed = 0xFFFF_0FFFu32.to_le_bytes();
+    write_with(&[option(2, &allowed)]).unwrap();
+}

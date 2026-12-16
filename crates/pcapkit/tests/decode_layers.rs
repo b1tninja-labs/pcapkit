@@ -287,7 +287,7 @@ fn pcapng_states_the_length_per_interface_and_per_packet() {
         assert_eq!(lengths(Some(&[13]), None), (Some(13), None, None, 0));
         // Bits 5 to 8 of the flags word override the interface; its other bits are not the length.
         assert_eq!(
-            lengths(Some(&[32]), Some(2 << 5 | 0xFFFF_FE1F)),
+            lengths(Some(&[32]), Some(2 << 5 | 0xFFFF_0E1F)),
             (Some(32), Some(4), Some(2), 2)
         );
         assert_eq!(lengths(None, Some(4 << 5)), (None, None, Some(4), 4));
