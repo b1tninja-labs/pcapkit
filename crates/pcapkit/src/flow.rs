@@ -828,8 +828,9 @@ struct Survey {
     first_fcs: Option<Fcs>,
     /// The states the packets are in.
     fcs_states: BTreeSet<Fcs>,
-    /// The lengths of packets whose `epb_flags` word says nothing else.
-    fcs_only_flags: Vec<usize>,
+    /// How many packets whose `epb_flags` word says nothing else state each length. One entry per distinct length,
+    /// not per packet.
+    fcs_only_flags: BTreeMap<usize, u64>,
     losses: Losses,
 }
 
@@ -866,7 +867,8 @@ impl Survey {
                     .iter()
                     .filter(|key| self.interface_fcs.get(key) == Some(&octets))
                     .count()
-                    + self.fcs_only_flags.iter().filter(|&&n| n == octets).count();
+                    + usize::try_from(self.fcs_only_flags.get(&octets).copied().unwrap_or(0))
+                        .unwrap_or(usize::MAX);
                 // With no packet, the first interface is the one that was used.
                 let carried = if self.used.is_empty() && self.first_fcs == Some(only) {
                     1
@@ -949,7 +951,7 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                     .fcs_states
                     .insert(packet.fcs_len().map_or(interface_state, Fcs::Octets));
                 if let (Some(octets), true) = (packet.fcs_len(), packet.flags_are_only_fcs()) {
-                    found.fcs_only_flags.push(octets);
+                    *found.fcs_only_flags.entry(octets).or_insert(0) += 1;
                 }
                 if let Some(&(snaplen, resolution, _)) = described {
                     found.snaplen = found.snaplen.max(snaplen);
