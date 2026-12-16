@@ -39,11 +39,11 @@ pub fn parse(arguments: &[OsString]) -> Result<Command, String> {
             Some(name @ ("--udp-port" | "--tcp-port")) => {
                 let value = rest
                     .next()
-                    .and_then(|v| v.to_str())
                     .ok_or_else(|| format!("{name} needs a port number"))?;
                 let port: u16 = value
-                    .parse()
-                    .map_err(|_| format!("{name}: {value:?} is not a port number"))?;
+                    .to_str()
+                    .and_then(|text| text.parse().ok())
+                    .ok_or_else(|| format!("{name}: {value:?} is not a port number"))?;
                 if name == "--udp-port" {
                     ports.udp.insert(port);
                 } else {
@@ -74,5 +74,42 @@ pub fn parse(arguments: &[OsString]) -> Result<Command, String> {
         ("info" | "list", _) => Err(format!("{command} takes one file")),
         ("convert", _) => Err("convert takes an input and an output".to_owned()),
         _ => Err("unknown command".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::parse;
+
+    fn not_utf8() -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xFF, b'1'])
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xD800, u16::from(b'1')])
+        }
+    }
+
+    #[test]
+    fn a_port_that_is_not_text_is_not_a_port_number() {
+        for option in ["--udp-port", "--tcp-port"] {
+            let arguments = ["list".into(), "a".into(), option.into(), not_utf8()];
+            let message = parse(&arguments).unwrap_err();
+            assert!(message.contains("not a port number"), "{message}");
+            assert!(message.starts_with(option), "{message}");
+        }
+        // A missing value is still a missing value.
+        let arguments = ["list".into(), "a".into(), "--udp-port".into()];
+        assert!(
+            parse(&arguments)
+                .unwrap_err()
+                .contains("needs a port number")
+        );
     }
 }

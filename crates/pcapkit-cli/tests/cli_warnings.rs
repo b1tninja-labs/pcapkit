@@ -89,14 +89,39 @@ fn info_and_list_warn_of_a_section_they_cannot_read() {
 }
 
 #[test]
-fn convert_warns_of_interfaces_it_drops() {
+fn convert_reports_dropped_interfaces_with_every_other_loss() {
     let scratch = Scratch::new("idle");
     let file = [section(1), interface(), interface(), packet()].concat();
     let file = scratch.file("a.pcapng", &file);
     let output = run(&[&"convert", &file, &scratch.0.join("out.pcap")]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stderr),
-        "pcapkit: warning: interfaces without packets not carried over: 1\n"
+    assert_eq!(text(&output.stderr), "");
+    assert!(
+        text(&output.stdout).contains("not carried over: 1 interfaces without packets\n"),
+        "{}",
+        text(&output.stdout)
     );
+}
+
+#[test]
+fn info_flushes_standard_output_before_it_warns() {
+    let scratch = Scratch::new("order");
+    let file = [section(1), interface(), packet(), section(2), packet()].concat();
+    let file = scratch.file("a.pcapng", &file);
+    // Both streams go to one file, so that the order they were written in can be read back.
+    let log = scratch.0.join("both.txt");
+    let stdout = fs::File::create(&log).unwrap();
+    let stderr = stdout.try_clone().unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_pcapkit"))
+        .arg("info")
+        .arg(&file)
+        .stdout(stdout)
+        .stderr(stderr)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    let both = fs::read_to_string(&log).unwrap();
+    let warning = both.find("warning:").expect("no warning");
+    let structure = both.find("section 0: version").expect("no structure");
+    assert!(structure < warning, "the warning came first:\n{both}");
 }

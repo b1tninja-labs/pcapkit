@@ -141,6 +141,8 @@ pub fn info(input: &[u8], out: &mut impl Write) -> Result<(), Failure> {
     writeln!(out, "size: {} bytes", input.len())?;
     structure(input, format, out)?;
     if format == Format::Pcapng {
+        // What was printed comes before the warning, also where both streams end up in one place.
+        out.flush()?;
         warn_unsupported(input);
     }
 
@@ -195,10 +197,11 @@ pub fn losses(losses: Losses, out: &mut impl Write) -> Result<(), Failure> {
         writeln!(out, "several interfaces were merged into one")?;
     }
     if losses.interfaces_dropped > 0 {
-        warn(format_args!(
-            "interfaces without packets not carried over: {}",
+        writeln!(
+            out,
+            "not carried over: {} interfaces without packets",
             losses.interfaces_dropped
-        ));
+        )?;
     }
     if losses.drop_counts > 0 {
         writeln!(out, "not carried over: {} drop counts", losses.drop_counts)?;

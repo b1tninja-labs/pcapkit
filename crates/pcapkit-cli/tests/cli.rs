@@ -293,3 +293,26 @@ fn an_info_that_stopped_early_says_so_on_standard_output() {
     let whole = scratch.file("whole.pcap", &capture());
     assert!(!text(&run(&[&"info", &whole]).stdout).contains("incomplete"));
 }
+
+#[test]
+fn an_output_that_is_a_directory_says_so() {
+    let scratch = Scratch::new("dir");
+    let input = scratch.file("a.pcap", &capture());
+    let directory = scratch.0.join("out");
+    fs::create_dir(&directory).unwrap();
+    for force in [false, true] {
+        let mut arguments: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"convert"];
+        if force {
+            arguments.push(&"--force");
+        }
+        arguments.push(&input);
+        arguments.push(&directory);
+        let output = run(&arguments);
+        assert_eq!(output.status.code(), Some(1), "force {force}");
+        assert!(
+            text(&output.stderr).contains("is a directory"),
+            "force {force}: {}",
+            text(&output.stderr)
+        );
+    }
+}

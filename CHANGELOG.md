@@ -14,6 +14,9 @@
 
 ### Changed
 
+- `pcapkit convert` reports interfaces without packets that were not carried over on standard output, as
+  `not carried over: N interfaces without packets`, like every other loss; it was a warning on standard error.
+
 - A zero UDP checksum is judged from the header alone. Over IPv4 it means none was generated and is no longer reported
   as `CHECKSUM_UNVERIFIABLE` for a fragmented, cut or over-long datagram; over IPv6 it is always `BAD_CHECKSUM`
   (RFC 8200 8.1), including when a routing header or Home Address option made the checksum unverifiable before.
@@ -26,6 +29,18 @@
   standard output when the file stopped reading before its end, so a saved report no longer looks whole.
 
 ### Fixed
+
+- `pcapkit` reserves the size of the input file before reading it, so a file near the 1 GiB cap no longer needs
+  about half as much memory again while it grows the buffer.
+- Converting a pcapng file no longer keeps one list entry per packet to count `epb_flags` frame check sequence
+  lengths; the output is unchanged.
+- `pcapkit list --udp-port` and `--tcp-port` given a value that is not text say "not a port number" rather than
+  "needs a port number".
+- `pcapkit convert` says "is a directory" when the output is one, on every platform, with and without `--force`.
+- `pcapkit convert --force` no longer fails when an earlier run left a `<out>.<pid>.tmp` file behind; it picks
+  another temporary name and leaves the leftover alone.
+- `pcapkit info` writes what it has printed before it warns of an unsupported section, so the two keep their order
+  on a terminal or a shared log.
 
 - `net::tcp::Segment::header_len` and `options`, `net::ip6::ExtHeader::options` and `net::ip4::Packet::fragment_span`
   no longer panic, or overflow, on a value built by hand from the public fields; they answer with a length of zero or no options.
