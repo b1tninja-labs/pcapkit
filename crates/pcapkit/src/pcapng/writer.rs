@@ -149,6 +149,28 @@ fn rule(owner: Owner, code: u16) -> Rule {
     }
 }
 
+/// What the value of an option must satisfy beyond the length range of its [`Rule`]: the length that depends on the
+/// first octet of `epb_hash` and `epb_verdict` (4.3), and the reserved bits of the `epb_flags` word (4.3.1).
+fn value_fits(owner: Owner, code: u16, value: &[u8], endian: Endian) -> bool {
+    match (owner, code, value) {
+        // The first octet names the algorithm; the hash follows it.
+        (Owner::Packet, 3, &[algorithm, ..]) => {
+            let hash = match algorithm {
+                2 | 5 => 4,
+                3 => 16,
+                4 => 20,
+                _ => 0,
+            };
+            value.len() > hash
+        }
+        // The first octet names the verdict type; the two Linux types hold a 64-bit value.
+        (Owner::Packet, 7, &[kind, ..]) => value.len() > if matches!(kind, 1 | 2) { 8 } else { 0 },
+        // Bits 12 to 15 MUST be zero.
+        (Owner::Packet, 2, &[a, b, c, d]) => endian.u32([a, b, c, d]) & 0xF000 == 0,
+        _ => true,
+    }
+}
+
 fn encode_options(
     out: &mut Vec<u8>,
     owner: Owner,
@@ -170,7 +192,12 @@ fn encode_options(
         });
         let rule = rule(owner, code);
         let repeated = !rule.repeats && options[..index].iter().any(|o| o.code == code);
-        if code == OPT_END_OF_OPTIONS || len < rule.min || len > rule.max || repeated {
+        if code == OPT_END_OF_OPTIONS
+            || len < rule.min
+            || len > rule.max
+            || repeated
+            || !value_fits(owner, code, option.value, endian)
+        {
             return Err(bad);
         }
         let Ok(length) = u16::try_from(len) else {

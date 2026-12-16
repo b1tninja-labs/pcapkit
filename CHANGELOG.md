@@ -14,6 +14,8 @@
 
 ### Changed
 
+- `pcapng::Writer` refuses an `epb_hash` or `epb_verdict` option shorter than its algorithm or verdict type needs
+  (draft-ietf-opsawg-pcapng-06, 4.3, 3.5) and an `epb_flags` word with the reserved bits 12 to 15 set (4.3.1).
 - A zero UDP checksum is judged from the header alone. Over IPv4 it means none was generated and is no longer reported
   as `CHECKSUM_UNVERIFIABLE` for a fragmented, cut or over-long datagram; over IPv6 it is always `BAD_CHECKSUM`
   (RFC 8200 8.1), including when a routing header or Home Address option made the checksum unverifiable before.
