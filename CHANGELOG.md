@@ -51,6 +51,8 @@
 - `pcapkit info` writes what it has printed before it warns of an unsupported section, so the two keep their order
   on a terminal or a shared log.
 
+- `flow::convert` gives a pcapng file with no packets the timestamp resolution of its first interface, as it already
+  gave it the link type and snapshot length. A nanosecond pcap with no packets came back from pcapng as a microsecond file.
 - `net::tcp::Segment::header_len` and `options`, `net::ip6::ExtHeader::options` and `net::ip4::Packet::fragment_span`
   no longer panic, or overflow, on a value built by hand from the public fields; they answer with a length of zero or no options.
 - Audit of the network decoders against the primary texts. A second Destination Options header on one side of a
@@ -61,6 +63,13 @@
 
 ### Tests
 
+- `tests/roundtrip_props.rs`: a seeded generator of valid pcap (both byte orders and resolutions, snapshot lengths,
+  link types, FCS bits) and pcapng (several sections of either byte order, several interfaces including late ones, binary
+  and decimal `if_tsresol`, `if_tsoffset`, packet options, Simple Packet and unknown blocks) checks, over 300 and 400
+  captures, that the readers and writers agree with the model, that conversion in both directions keeps packet octets,
+  original lengths and timestamps, that `Losses` cover what an independent reading shows to be gone, that conversion is
+  byte-identical across runs, and that every prefix of every capture reads as a prefix, within the input and under the
+  smallest caps the file fits in, or fails.
 - Eight tests close gaps found by breaking the reader and writer code on purpose.
 - Thirty-three tests close gaps found by breaking the network, transport, overlap, link and flow code on purpose (180 mutations, 39 survived, 37 now fail a test and 2 are equivalent); most are in `tests/net_boundaries.rs`.
 - The README example is compiled and run, and checked against the README text (`tests/readme_example.rs`); `tests/public_values.rs`

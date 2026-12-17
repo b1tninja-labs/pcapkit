@@ -816,6 +816,8 @@ struct Survey {
     link_type: Option<LinkType>,
     /// The first interface described, for a file with no packets.
     first_interface: Option<(LinkType, u32)>,
+    /// Whether the first interface counts in units finer than a microsecond, for a file with no packets.
+    first_nanoseconds: bool,
     snaplen: u32,
     unlimited: bool,
     nanoseconds: bool,
@@ -910,6 +912,12 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                 found
                     .first_interface
                     .get_or_insert((interface.link_type, interface.snaplen));
+                if found.described == 1 {
+                    found.first_nanoseconds = interface
+                        .resolution
+                        .units_per_second()
+                        .is_some_and(|units| units > 1_000_000);
+                }
                 found.losses.options += interface
                     .options
                     .iter()
@@ -991,7 +999,8 @@ fn to_pcap(input: &[u8]) -> Result<Converted, ConvertError> {
         Some(pcapng::Endian::Big) => pcap::ByteOrder::Big,
         _ => pcap::ByteOrder::Little,
     };
-    let resolution = if found.nanoseconds {
+    // With no packet, the first interface says the resolution, as it says the link type and snapshot length.
+    let resolution = if found.nanoseconds || (found.used.is_empty() && found.first_nanoseconds) {
         pcap::Resolution::Nanos
     } else {
         pcap::Resolution::Micros
