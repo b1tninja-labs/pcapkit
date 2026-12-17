@@ -8,6 +8,10 @@ on:
     tags: ['v*']
 permissions:
   contents: read
+# A second tag push waits for the first publish rather than racing it; a publish in flight is never cancelled.
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-latest
