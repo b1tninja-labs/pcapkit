@@ -30,6 +30,13 @@
 - `pcapkit info` and `pcapkit list` name the file in a read failure, and `info` prints an `incomplete:` line on
   standard output when the file stopped reading before its end, so a saved report no longer looks whole.
 
+### Documented
+
+- `ROADMAP.md`: the TCP concatenation helper of `docs/capturing.md` is 34 lines of code, not the 20 the `hv.extract.tcp`
+  row said; the rows `link.vlan`, `link.unsupported`, `flow.iter`, `hv.extract.udp` and `hv.extract.tcp` now cite the audit
+  tests in `crates/pcapkit/tests/flow_audit.rs`, and say that 9100 is not a tag (the IANA "Ethertypes" registry has no
+  record for it) and that a later fragment has no ports and never matches a port filter.
+
 ### Fixed
 
 - `pcapkit` reserves the size of the input file before reading it, so a file near the 1 GiB cap no longer needs
