@@ -1,3 +1,4 @@
+use super::anomalies;
 use super::{
     BLOCK_ENHANCED_PACKET, BLOCK_INTERFACE_DESCRIPTION, BLOCK_OBSOLETE_PACKET,
     BLOCK_SECTION_HEADER, BLOCK_SIMPLE_PACKET, BYTE_ORDER_MAGIC, Endian, Error, ErrorKind, Limits,
@@ -382,6 +383,7 @@ impl State {
                 header.section_length = Some(value);
             }
             header.options = Options::parse(&body[16..], endian, self.limits.max_options)?;
+            self.report(&header.options, &anomalies::SECTION)?;
         }
         self.sections += 1;
         self.interfaces.clear();
@@ -410,6 +412,7 @@ impl State {
             .ok_or(ErrorKind::TooManyInterfaces { cap })?;
         let options = Options::parse(&body[8..], endian, self.limits.max_options)?;
         let (resolution, offset) = time_options(&options)?;
+        self.report(&options, &anomalies::INTERFACE)?;
         self.interfaces.push(Interface {
             link_type,
             snaplen,
@@ -424,6 +427,15 @@ impl State {
             timestamp_offset: offset,
             options,
         }))
+    }
+
+    /// A strict reader's verdict on the options of a block: the first anomaly in file order (3.5). A lenient
+    /// reader leaves them to `option_anomalies`.
+    fn report(&self, options: &Options<'_>, table: &[anomalies::Rule]) -> Result<(), ErrorKind> {
+        match anomalies::scan(options, table).1 {
+            Some(kind) if self.strict => Err(kind),
+            _ => Ok(()),
+        }
     }
 
     fn lookup(&self, id: u32) -> Result<Interface, ErrorKind> {
@@ -442,6 +454,7 @@ impl State {
     ) -> Result<Block<'a>, ErrorKind> {
         let id = array(body, 0).ok_or(ErrorKind::BadBlockLength { length })?;
         let packet = self.packet_fields(endian.u32(id), body, endian, length)?;
+        self.report(&packet.options, &anomalies::ENHANCED)?;
         Ok(Block::EnhancedPacket(packet))
     }
 
@@ -455,6 +468,7 @@ impl State {
         let id = endian.u16(array(body, 0).ok_or(short)?);
         let drops_count = endian.u16(array(body, 2).ok_or(short)?);
         let packet = self.packet_fields(u32::from(id), body, endian, length)?;
+        self.report(&packet.options, &anomalies::OBSOLETE)?;
         Ok(Block::ObsoletePacket(ObsoletePacket {
             drops_count,
             packet,

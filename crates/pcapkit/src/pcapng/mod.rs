@@ -32,6 +32,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod anomalies;
 mod error;
 mod fcs;
 mod options;
@@ -39,6 +40,7 @@ mod reader;
 mod time;
 mod writer;
 
+pub use anomalies::OptionAnomalies;
 pub use error::{Error, ErrorKind};
 pub use fcs::{OPT_EPB_FLAGS, OPT_IF_FCSLEN};
 pub use options::{OptionIter, Options, RawOption};

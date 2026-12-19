@@ -12,6 +12,11 @@
 - `Hash` for `flow::Format`, `flow::Direction`, `net::IpVersion`, `net::Layer`, `net::csum::Verdict` and `pcapng::Endian`;
   `Default` and `Hash` for `net::tcp::Control`; `PartialEq` and `Eq` for `pcapng::PacketRecord`.
 
+- `pcapng::OptionAnomalies` and `option_anomalies()` on `SectionHeader`, `InterfaceDescription`, `EnhancedPacket` and
+  `ObsoletePacket`: options of a length their table does not allow, options given twice that may appear once, and a
+  repeated `opt_endofopt`, each counted with the first offending code (draft-ietf-opsawg-pcapng-06, 3.5 and the option
+  tables of 4.1, 4.2, 4.3 and Appendix A). A lenient reader never fails on them.
+
 ### Changed
 
 - `net::overlap::Scope::vlans` is now `[ScopeTag; MAX_VLAN_DEPTH]`, the whole ordered tag stack (tag protocol
@@ -23,7 +28,10 @@
   flagged.
 - The flow view reports `BAD_LENGTH` rather than `TRUNCATED` for an IPv4 Total Length or IPv6 Payload Length beyond
   the data of a frame whose captured length equals its original length, as `decode::layers` does.
-
+- A strict `pcapng::Reader` or `Feeder` (the default) now stops with `ErrorKind::BadOption` at the first such anomaly
+  in a section header, interface description or packet block, in file order; a repeated `opt_endofopt` is
+  `BadOption { code: 0, length: 0 }`. Before, only `if_tsresol` and `if_tsoffset` were checked and files with, for
+  example, a two-octet `if_fcslen` were read. `Reader::lenient` and `Feeder::strictness(false)` read them as before.
 - `pcapkit convert` reports interfaces without packets that were not carried over on standard output, as
   `not carried over: N interfaces without packets`, like every other loss; it was a warning on standard error.
 
