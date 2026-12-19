@@ -46,6 +46,19 @@ pub fn dhcp_packets(file: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Examples
+
+Small programs to copy, in `crates/pcapkit/examples/`; each takes a capture path and reports errors on standard error
+with exit status 1. `crates/pcapkit/tests/examples.rs` runs their logic over generated captures.
+
+    cargo run -p pcapkit --example dhcp_extract -- boot.pcapng [--mac 00-15-5D-AA-00-02] [-n 20]
+    cargo run -p pcapkit --example tcp_follow -- boot.pcapng 10.0.0.2:50000 10.0.0.1:80 [--out body.bin]
+    cargo run -p pcapkit --example convert -- boot.pcapng boot.pcap
+
+- `dhcp_extract`: counts UDP datagrams to ports 67 and 68 and lists the first few with time and direction.
+- `tcp_follow`: joins the in-order payloads of one direction of a TCP flow and lists the holes it met.
+- `convert`: converts between pcap and pcapng and prints what the other format could not carry.
+
 ## Limits
 
 - No TCP or IP fragment reassembly. Fragments are reported as fragments; overlapping ones and exact repeats are flagged
@@ -63,5 +76,6 @@ pub fn dhcp_packets(file: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     cargo clippy --all-targets -- -D warnings
     cargo test
     cargo doc --no-deps
+    cargo build --examples
 
 Minimum supported Rust version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`.

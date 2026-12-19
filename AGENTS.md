@@ -10,6 +10,7 @@ Run these from this directory; all four must pass before a change is done.
     cargo clippy --all-targets -- -D warnings
     cargo test
     cargo doc --no-deps
+    cargo build --examples
 
 ## Invariants
 
