@@ -12,6 +12,12 @@ today, so each is a decision for the release, not a drive-by. What was safe to c
   them.
 - `Hash` added to `flow::Format`, `flow::Direction`, `net::IpVersion`, `net::Layer`, `net::csum::Verdict` and
   `pcapng::Endian`; `Default` and `Hash` to `net::tcp::Control`; `PartialEq` and `Eq` to `pcapng::PacketRecord`.
+- Added `pcapng::OptionAnomalies` (`#[non_exhaustive]`, `Default`, `PartialEq`, `Eq`, `Copy`; fields `invalid_length`,
+  `first_invalid_length`, `repeated`, `first_repeated`, `repeated_end`; `is_clean()`) and the methods
+  `option_anomalies()` on `SectionHeader`, `InterfaceDescription`, `EnhancedPacket` and `ObsoletePacket`. They are
+  computed from the stored options, so no public struct gained a field. Semver: a minor addition. The behavioural
+  change is that a strict reader now returns the existing `ErrorKind::BadOption` for these anomalies; no enum or
+  struct changed.
 - The README example is now compiled, run and compared with the README text.
 
 ## What was checked and found sound

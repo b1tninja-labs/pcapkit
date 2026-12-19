@@ -114,9 +114,17 @@ fn zero_length_options_advance_and_are_capped() {
             kind_of(&many(MAX_OPTIONS + 1)),
             ErrorKind::TooManyOptions { cap: MAX_OPTIONS }
         );
-        // Code 0 with length 0 ends the list at once, however many follow.
+        // Code 0 with length 0 ends the list at once, however many follow. The repeats are an anomaly (3.5: it MUST
+        // NOT be repeated): a lenient reader flags it, a strict one refuses.
         let ends = [shb(e), idb(e, 1, 0, &END.repeat(100_000))].concat();
-        assert_eq!(read(&ends).unwrap().len(), 2);
+        let blocks: Vec<_> = pcapkit::pcapng::Reader::lenient(&ends)
+            .map(Result::unwrap)
+            .collect();
+        let Block::InterfaceDescription(interface) = blocks[1] else {
+            panic!("not an interface");
+        };
+        assert!(interface.option_anomalies().repeated_end);
+        assert_eq!(kind_of(&ends), ErrorKind::BadOption { code: 0, length: 0 });
     }
 }
 

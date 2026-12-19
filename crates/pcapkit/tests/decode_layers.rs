@@ -308,11 +308,14 @@ fn an_if_fcslen_of_the_wrong_size_states_nothing() {
     ]
     .concat();
     let file = [shb(e), block(e, 1, &interface)].concat();
-    let blocks: Vec<Block<'_>> = pcapng::Reader::new(&file).map(Result::unwrap).collect();
+    // A strict reader refuses the option (draft 3.5, Table 3: one octet); a lenient one reports it and ignores it.
+    assert!(pcapng::Reader::new(&file).any(|b| b.is_err()));
+    let blocks: Vec<Block<'_>> = pcapng::Reader::lenient(&file).map(Result::unwrap).collect();
     let Block::InterfaceDescription(i) = &blocks[1] else {
         panic!("no interface");
     };
     assert_eq!((i.if_fcslen(), i.fcs_len()), (None, None));
+    assert_eq!(i.option_anomalies().first_invalid_length, Some(13));
 }
 
 /// `SplitMix64`.
