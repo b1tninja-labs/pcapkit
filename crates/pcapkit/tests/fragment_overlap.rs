@@ -9,7 +9,7 @@ use net_common::{frag, ip4_with, ip6, tcp};
 use pcapkit::Timestamp;
 use pcapkit::flow::{self, Packet};
 use pcapkit::net::overlap::{
-    MAX_RANGES_PER_DATAGRAM, MAX_TRACKED_DATAGRAMS, OverlapTracker, Scope,
+    MAX_RANGES_PER_DATAGRAM, MAX_TRACKED_DATAGRAMS, OverlapTracker, Scope, ScopeTag,
 };
 use pcapkit::net::{self, Flags};
 use pcapkit::pcap::{ByteOrder, Header, Resolution, Writer, linktype};
@@ -40,6 +40,10 @@ fn observe_in(tracker: &mut OverlapTracker, scope: Scope, bytes: &[u8]) -> Flags
 
 fn observe(tracker: &mut OverlapTracker, bytes: &[u8]) -> Flags {
     observe_in(tracker, Scope::default(), bytes)
+}
+
+fn tag(protocol: u16, vid: u16) -> ScopeTag {
+    ScopeTag { protocol, vid }
 }
 
 /// The flags each packet of a sequence earns from one tracker.
@@ -117,7 +121,12 @@ fn only_the_same_datagram_and_scope_are_compared() {
             ..Scope::default()
         },
         Scope {
-            vlans: [5, 0, 0, 0],
+            vlans: [
+                tag(0x8100, 5),
+                ScopeTag::default(),
+                ScopeTag::default(),
+                ScopeTag::default(),
+            ],
             ..Scope::default()
         },
     ] {
@@ -460,4 +469,83 @@ fn a_datagram_finished_twice_is_held_once_and_the_cap_forgets_the_oldest_of_the_
     finish(&mut tracker, 2001);
     assert_eq!(observe(&mut tracker, &v4(100, 0, true, 8)), Flags::EMPTY);
     assert_eq!(observe(&mut tracker, &v4(101, 0, true, 8)), DUPLICATE);
+}
+
+/// IEEE 802.1Q tag stacks are what a frame was carried on: a service tag (RFC 7133 Appendix A, 0x88A8) with an
+/// identifier is a different VLAN from a customer tag (0x8100) with the same number, and the same tags in another
+/// order or depth are another stack. The same fragment on each is not a repeat.
+#[test]
+fn the_scope_is_the_whole_ordered_tag_stack() {
+    let first = v4(7, 0, true, 16);
+    let none = ScopeTag::default();
+    let stack = |tags: &[ScopeTag]| {
+        let mut vlans = [none; 4];
+        vlans[..tags.len()].copy_from_slice(tags);
+        Scope {
+            vlans,
+            ..Scope::default()
+        }
+    };
+    let (c5, s5, c6) = (tag(0x8100, 5), tag(0x88A8, 5), tag(0x8100, 6));
+    let stacks = [
+        stack(&[]),
+        stack(&[c5]),
+        stack(&[s5]),
+        stack(&[c5, c5]),
+        stack(&[s5, c5]),
+        stack(&[c5, s5]),
+        stack(&[c5, c6]),
+        stack(&[c6, c5]),
+    ];
+    let mut tracker = OverlapTracker::new();
+    for scope in stacks {
+        assert_eq!(
+            observe_in(&mut tracker, scope, &first),
+            Flags::EMPTY,
+            "{scope:?}"
+        );
+    }
+    // The same stack again is the repeat, and an untagged frame is unchanged.
+    for scope in stacks {
+        assert_eq!(
+            observe_in(&mut tracker, scope, &first),
+            DUPLICATE,
+            "{scope:?}"
+        );
+    }
+}
+
+#[test]
+fn the_flow_view_keeps_tag_stacks_apart() {
+    let header = Header::new(
+        ByteOrder::Little,
+        Resolution::Micros,
+        65_535,
+        linktype::ETHERNET,
+    )
+    .unwrap();
+    let mut writer = Writer::new(Vec::new(), header).unwrap();
+    let datagram = v4(7, 0, true, 16);
+    let tagged: [&[(u16, u16)]; 6] = [
+        &[(0x8100, 5)],
+        &[(0x88A8, 5)],
+        &[(0x88A8, 5), (0x8100, 5)],
+        &[(0x8100, 5), (0x88A8, 5)],
+        // A tag control word whose priority differs is the same VLAN.
+        &[(0x8100, 5 | 0x6000)],
+        &[(0x8100, 5)],
+    ];
+    for tags in tagged {
+        let data = frame(SERVER, CLIENT, tags, 0x0800, &datagram);
+        let len = u32::try_from(data.len()).unwrap();
+        writer
+            .write_record(Timestamp::new(1, 0).unwrap(), len, &data)
+            .unwrap();
+    }
+    let file = writer.into_inner();
+    let duplicates: Vec<bool> = flow::packets(&file)
+        .unwrap()
+        .map(|p| p.unwrap().anomalies.net.contains(DUPLICATE))
+        .collect();
+    assert_eq!(duplicates, [false, false, false, false, true, true]);
 }

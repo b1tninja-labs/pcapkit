@@ -30,6 +30,16 @@ use crate::link::MAX_VLAN_DEPTH;
 
 pub use crate::limits::{MAX_DIGESTS_PER_DATAGRAM, MAX_RANGES_PER_DATAGRAM, MAX_TRACKED_DATAGRAMS};
 
+/// One VLAN tag of the stack a frame was carried on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScopeTag {
+    /// The tag protocol identifier that announced the tag ([`crate::link::ethertype::C_TAG`] or
+    /// [`crate::link::ethertype::S_TAG`]); zero where there is no tag.
+    pub protocol: u16,
+    /// The VLAN identifier.
+    pub vid: u16,
+}
+
 /// Where a packet was seen. Fragments are only compared within one scope, because a router's two sides
 /// captured in one file would otherwise look like repeats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,8 +48,9 @@ pub struct Scope {
     pub section: u64,
     /// The capture interface.
     pub interface: u32,
-    /// VLAN identifiers, outermost first, zero where there is no tag.
-    pub vlans: [u16; MAX_VLAN_DEPTH],
+    /// The whole tag stack, outermost first, [`ScopeTag::default`] after the last tag. A service tag and a customer
+    /// tag with the same identifier, and the same tags in another order or depth, are different scopes.
+    pub vlans: [ScopeTag; MAX_VLAN_DEPTH],
 }
 
 /// What identifies a datagram, from [`super::ip4::Packet::fragment_key`] and
