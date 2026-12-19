@@ -2,10 +2,10 @@
 //! it is in, with the link, network and transport layers decoded as far as they can be; a filter by port for
 //! extracting fixtures; and conversion between the formats.
 //!
-//! Nothing is reassembled and nothing is sorted: packets come in file order, and a time that runs backwards is
-//! flagged. The frame check sequence a file states (pcap header; pcapng `epb_flags`, else the interface's
+//! Nothing is reassembled and nothing is sorted: packets come in file order, and a time that runs backwards on
+//! its own interface is flagged. The frame check sequence a file states (pcap header; pcapng `epb_flags`, else the interface's
 //! `if_fcslen`) is set apart in [`Packet::fcs`], as [`crate::decode::layers`] does, so it is never read as data.
-//! A fragment that overlaps or exactly repeats an earlier one seen on the same interface and VLANs is flagged by an
+//! A fragment that overlaps or exactly repeats an earlier one seen on the same interface and VLAN tag stack is flagged by an
 //! [`OverlapTracker`], whose caps and limits apply.
 //!
 //! ```
@@ -26,13 +26,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 
 use crate::decode::split;
 use crate::link::{self, Link, MacAddr};
-use crate::net::overlap::{OverlapTracker, Scope};
+use crate::net::overlap::{OverlapTracker, Scope, ScopeTag};
 use crate::net::{self, IpVersion, Layered, Network, Transport, protocol, tcp, udp};
 use crate::{LinkType, Timestamp, pcap, pcapng};
 
@@ -158,7 +159,9 @@ pub struct Anomalies {
     pub bad_timestamp: bool,
     /// The stated frame check sequence is longer than what follows the link header.
     pub fcs_overrun: bool,
-    /// The time is before that of an earlier packet in the file.
+    /// The time is before that of an earlier packet on the same interface of the same section. Interfaces are
+    /// judged apart because their clocks need not agree (pcapng gives each its own resolution and offset), so a
+    /// packet is never backwards against one captured on another interface; a pcap file has one interface.
     pub time_backwards: bool,
 }
 
@@ -431,7 +434,10 @@ impl<'a> Source<'a> {
 pub struct Packets<'a> {
     source: Source<'a>,
     index: u64,
-    latest: Option<Timestamp>,
+    /// The latest time seen on each interface of the section `latest_section`. At most
+    /// [`crate::limits::MAX_INTERFACES`] entries, and emptied when a new section starts.
+    latest: BTreeMap<u32, Timestamp>,
+    latest_section: u64,
     fragments: OverlapTracker,
 }
 
@@ -458,8 +464,21 @@ impl<'a> Iterator for Packets<'a> {
         self.index += 1;
         flag_overlap(&mut self.fragments, &mut packet);
         if let Some(time) = packet.time {
-            packet.anomalies.time_backwards = self.latest.is_some_and(|latest| time < latest);
-            self.latest = self.latest.max(Some(time));
+            if packet.section != self.latest_section {
+                self.latest.clear();
+                self.latest_section = packet.section;
+            }
+            let room = self.latest.len() < crate::limits::MAX_INTERFACES;
+            match self.latest.entry(packet.interface) {
+                Entry::Occupied(mut seen) => {
+                    packet.anomalies.time_backwards = time < *seen.get();
+                    seen.insert(time.max(*seen.get()));
+                }
+                Entry::Vacant(slot) if room => {
+                    slot.insert(time);
+                }
+                Entry::Vacant(_) => {}
+            }
         }
         Some(Ok(packet))
     }
@@ -479,8 +498,14 @@ fn flag_overlap(tracker: &mut OverlapTracker, packet: &mut Packet<'_>) {
         ..Scope::default()
     };
     if let Some(Link::Ethernet(frame)) = &packet.link {
-        for (id, tag) in scope.vlans.iter_mut().zip(frame.vlans.as_slice()) {
-            *id = tag.vid;
+        for (slot, tag) in scope.vlans.iter_mut().zip(frame.vlans.as_slice()) {
+            *slot = ScopeTag {
+                protocol: match tag.kind {
+                    link::TagKind::Customer => link::ethertype::C_TAG,
+                    link::TagKind::Service => link::ethertype::S_TAG,
+                },
+                vid: tag.vid,
+            };
         }
     }
     let flags = tracker.observe(scope, network);
@@ -498,6 +523,9 @@ fn decode<'a>(index: u64, raw: &Raw<'a>) -> Packet<'a> {
         }
     };
     let split = split(link, raw.data, raw.original_len, raw.fcs_len);
+    // The same rule as `decode::layers`: a length beyond a frame captured whole is wrong, and only a cut one can
+    // be short of a right length.
+    let whole = usize::try_from(raw.original_len).is_ok_and(|original| original <= raw.data.len());
     anomalies.fcs_overrun = split.overrun;
     let mut payload = split.body;
     let mut ip = None;
@@ -508,7 +536,11 @@ fn decode<'a>(index: u64, raw: &Raw<'a>) -> Packet<'a> {
             link::Protocol::Unsupported(_) => None,
         };
         if let Some(version) = version {
-            let layered = net::decode(split.body, Some(version));
+            let mut layered = net::decode(split.body, Some(version));
+            if whole && layered.flags.contains(net::Flags::TRUNCATED) {
+                layered.flags.remove(net::Flags::TRUNCATED);
+                layered.flags.insert(net::Flags::BAD_LENGTH);
+            }
             payload = layered.payload;
             anomalies.net = layered.flags;
             anomalies.net_error = layered.error;
@@ -606,7 +638,8 @@ fn reader(input: &[u8], strict: bool) -> Result<Packets<'_>, Error> {
     Ok(Packets {
         source,
         index: 0,
-        latest: None,
+        latest: BTreeMap::new(),
+        latest_section: 0,
         fragments: OverlapTracker::new(),
     })
 }

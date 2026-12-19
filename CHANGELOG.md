@@ -14,6 +14,16 @@
 
 ### Changed
 
+- `net::overlap::Scope::vlans` is now `[ScopeTag; MAX_VLAN_DEPTH]`, the whole ordered tag stack (tag protocol
+  identifier and VLAN id of each tag), not VLAN ids alone. A service tag and a customer tag with the same id, or the
+  same tags in another order or depth, are different scopes, so identical fragments on them are no longer flagged
+  `DUPLICATE_FRAGMENT` or `OVERLAPPING_FRAGMENT` against each other. New `net::overlap::ScopeTag`.
+- `Anomalies::time_backwards` of the flow view is judged per interface (of a pcapng section): a packet is backwards
+  only against the previous packet on its own interface, so interleaved interfaces with unsynchronised clocks are not
+  flagged.
+- The flow view reports `BAD_LENGTH` rather than `TRUNCATED` for an IPv4 Total Length or IPv6 Payload Length beyond
+  the data of a frame whose captured length equals its original length, as `decode::layers` does.
+
 - `pcapkit convert` reports interfaces without packets that were not carried over on standard output, as
   `not carried over: N interfaces without packets`, like every other loss; it was a warning on standard error.
 
@@ -25,7 +35,7 @@
 - `TRUNCATED` is no longer set on a first fragment because its UDP Length exceeds the fragment; it means the capture
   was cut.
 - `decode::layers` reports `BAD_LENGTH` rather than `TRUNCATED` when an IPv4 Total Length or IPv6 Payload Length
-  exceeds the data of a frame that was captured whole. The flow view does not make that distinction.
+  exceeds the data of a frame that was captured whole. The flow view makes the same distinction.
 
 - `pcapkit info` and `pcapkit list` name the file in a read failure, and `info` prints an `incomplete:` line on
   standard output when the file stopped reading before its end, so a saved report no longer looks whole.

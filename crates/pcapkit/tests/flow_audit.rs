@@ -665,3 +665,98 @@ fn after_an_error_the_iterator_yields_nothing_more() {
         assert!(packets.next().is_none());
     }
 }
+
+/// `time_backwards` is judged per interface: a clock on one pcapng interface says nothing about another's, so a
+/// packet is backwards only relative to the previous packet on its own interface. Each Interface Description Block
+/// states its own `if_tsresol` and `if_tsoffset`, and an Interface ID is unique only inside its section
+/// (draft-ietf-opsawg-pcapng-06 4.2, primarysource), so unsynchronised clocks are expected.
+#[test]
+fn time_runs_backwards_only_against_the_same_interface() {
+    let data = frame(
+        SERVER,
+        CLIENT,
+        &[],
+        0x0800,
+        &ipv4(17, [1; 4], [2; 4], &udp(1, 2, b"x")),
+    );
+    let build = |order: &[(usize, u64)]| {
+        let mut writer = pcapng::Writer::new(Vec::new(), Endian::Little, &[]).unwrap();
+        let interfaces = [(); 2].map(|()| writer.interface(linktype::ETHERNET, 0, &[]).unwrap());
+        for &(which, second) in order {
+            let interface = interfaces[which];
+            let ticks = writer.ticks(interface, at(second, 0)).unwrap();
+            writer
+                .packet(&PacketRecord {
+                    interface,
+                    ticks,
+                    original_len: u32::try_from(data.len()).unwrap(),
+                    data: &data,
+                    options: &[],
+                })
+                .unwrap();
+        }
+        writer.into_inner()
+    };
+    let backwards = |file: &[u8]| -> Vec<bool> {
+        read(file)
+            .iter()
+            .map(|p| p.anomalies.time_backwards)
+            .collect()
+    };
+    // Interface 1's clock is far behind interface 0's, in both orders of arrival: nothing runs backwards.
+    assert_eq!(
+        backwards(&build(&[(0, 1000), (1, 10), (0, 1001), (1, 11)])),
+        [false; 4]
+    );
+    assert_eq!(
+        backwards(&build(&[(1, 10), (0, 1000), (1, 11), (0, 1001)])),
+        [false; 4]
+    );
+    // Going back on one interface is still reported, whatever the other one is doing.
+    assert_eq!(
+        backwards(&build(&[(0, 1000), (1, 10), (0, 999), (1, 11), (1, 9)])),
+        [false, false, true, false, true]
+    );
+    // pcap has one clock.
+    let pcap = pcap_file(ByteOrder::Little, &[data.clone(), data.clone()]);
+    assert_eq!(backwards(&pcap), [false, false]);
+}
+
+/// The flow view tells a length beyond a whole frame (`BAD_LENGTH`) from one beyond a cut capture (`TRUNCATED`) as
+/// `decode::layers` does, where the file states the original length. RFC 791 3.1: Total Length is the datagram's
+/// length, so more than the frame holds is wrong unless the frame was cut.
+#[test]
+fn the_flow_view_and_decode_layers_agree_on_a_length_beyond_the_data() {
+    use pcapkit::decode::{Captured, layers};
+    let mut ip = ipv4(17, [1; 4], [2; 4], &udp(1, 2, b"hello"));
+    ip[2..4].copy_from_slice(&200u16.to_be_bytes());
+    let data = frame(SERVER, CLIENT, &[], 0x0800, &ip);
+    let len = u32::try_from(data.len()).unwrap();
+    for (original, bad, truncated) in [(len, true, false), (len + 100, false, true)] {
+        let header = Header::new(
+            ByteOrder::Little,
+            Resolution::Micros,
+            65_535,
+            linktype::ETHERNET,
+        )
+        .unwrap();
+        let mut writer = Writer::new(Vec::new(), header).unwrap();
+        writer.write_record(at(1, 0), original, &data).unwrap();
+        let file = writer.into_inner();
+        let packets = read(&file);
+        let flow_flags = packets[0].anomalies.net;
+        let mut captured = Captured::new(linktype::ETHERNET, &data);
+        captured.original_len = original;
+        let layer_flags = layers(captured).anomalies.flags;
+        for (name, flags) in [("flow", flow_flags), ("layers", layer_flags)] {
+            assert_eq!(flags.contains(Flags::BAD_LENGTH), bad, "{name} {original}");
+            assert_eq!(
+                flags.contains(Flags::TRUNCATED),
+                truncated,
+                "{name} {original}"
+            );
+        }
+        // Both places the flow view keeps the flags say the same.
+        assert_eq!(packets[0].ip.as_ref().unwrap().flags, flow_flags);
+    }
+}
