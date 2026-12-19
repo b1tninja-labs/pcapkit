@@ -4,6 +4,11 @@
 
 ### Added
 
+- Examples `dhcp_extract`, `tcp_follow` and `convert` under `crates/pcapkit/examples/`, run by `tests/examples.rs`
+  over generated captures; `cargo build --examples` is added to the gates and to CI.
+- `tests/scaling.rs`: checks that flow iteration, `decode::layers`, `OverlapTracker` (many datagrams, many fragments
+  per datagram) and conversion stay linear, from the state and output sizes for N and 8N seeded packets, and, as
+  ignored tests (`cargo test --release --test scaling -- --ignored`), from wall time.
 - Conversion carries the frame check sequence length both ways: a pcap header's FCS len becomes `if_fcslen` (in bits),
   and a pcapng `if_fcslen` or the FCS bits of `epb_flags` becomes the pcap header's FCS len and P bit when one length
   holds for every packet. `Losses::fcs_length` is now set only when it cannot be carried: lengths that differ between
