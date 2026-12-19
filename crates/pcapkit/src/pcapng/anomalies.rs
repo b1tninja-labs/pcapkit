@@ -148,10 +148,7 @@ pub(super) fn scan(options: &Options<'_>, table: &[Rule]) -> (OptionAnomalies, O
         }
     }
     let trailing = options.trailing();
-    if options.terminated()
-        && let Some(head) = trailing.get(..4)
-        && head[..2] == [0, 0]
-    {
+    if options.terminated() && trailing.get(..2) == Some(&[0, 0][..]) && trailing.len() >= 4 {
         found.repeated_end = true;
         first.get_or_insert(ErrorKind::BadOption {
             code: OPT_END_OF_OPTIONS,
