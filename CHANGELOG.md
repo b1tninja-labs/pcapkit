@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- `pcapng::Block::UntimedPacket` and `pcapng::UntimedPacket`: what a lenient reader yields for an Enhanced or obsolete
+  Packet Block whose time after `if_tsoffset` is before 1970 or past `Timestamp`
+  (draft-ietf-opsawg-pcapng-06, 4.2, 4.3).
+
+### Changed
+
+- `Resolution::ticks` (and so `pcapng::Writer::ticks`), with units of a nanosecond or longer, gives a time that some
+  count reads as that count, instead of always cutting to the unit before it. With `if_tsresol` 2^-10 to 2^-29 the result
+  for such a time is one higher than before; any other time is cut as before.
+
 ### Fixed
 
+- A lenient `pcapng::Reader`, `Feeder` or `flow::packets_lenient` no longer ends at a packet whose time is before 1970
+  or past `Timestamp`: the packet is read without a time (`flow::Anomalies::bad_timestamp` in the flow view) and reading
+  goes on. A strict reader and `flow::convert` still stop with `ErrorKind::TimestampRange`.
+- A timestamp of a power-of-two resolution from 2^-10 to 2^-29, read and written again with `Writer::ticks`, no longer
+  comes out one unit low. Units finer than a nanosecond (2^-30, 10^-10 and finer) can still come back lower, because a
+  `Timestamp` holds nanoseconds; the time read from them is the same.
 - The `tcp_follow` example no longer prints `complete` when octets are missing: a segment that arrived ahead of a
   hole and was skipped, with the hole filled later, is now reported as a gap, and a payload the snapshot length cut off
   entirely marks the stream as cut. The helper in `docs/capturing.md` reports the second case too.

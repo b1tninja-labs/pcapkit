@@ -21,6 +21,9 @@ pub enum Block<'a> {
     SimplePacket(SimplePacket<'a>),
     /// An obsolete Packet Block (Appendix A), found in old files.
     ObsoletePacket(ObsoletePacket<'a>),
+    /// An Enhanced Packet Block or obsolete Packet Block whose time cannot be held by a [`Timestamp`]. Only a
+    /// lenient reader yields one; a strict reader stops with [`ErrorKind::TimestampRange`].
+    UntimedPacket(UntimedPacket<'a>),
     /// Any other block, and every block of a section whose version is not supported (3.4).
     Unknown {
         /// The Block Type.
@@ -121,6 +124,34 @@ pub struct ObsoletePacket<'a> {
     pub packet: EnhancedPacket<'a>,
 }
 
+/// A packet block with a timestamp field whose value, after `if_tsoffset` (4.2, 4.3), is before 1970 or past
+/// [`Timestamp`]. The block is otherwise as sound as an [`EnhancedPacket`], whose fields these are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UntimedPacket<'a> {
+    /// Interface ID.
+    pub interface: u32,
+    /// The link type of that interface.
+    pub link_type: LinkType,
+    /// The 64-bit timestamp as stored, in the interface's units. The offset to add to it is
+    /// [`InterfaceDescription::timestamp_offset`].
+    pub ticks: u64,
+    /// Original Packet Length, as stored.
+    pub original_len: u32,
+    /// As [`EnhancedPacket::exceeds_original`].
+    pub exceeds_original: bool,
+    /// As [`EnhancedPacket::exceeds_snaplen`].
+    pub exceeds_snaplen: bool,
+    /// As [`EnhancedPacket::cut_short`].
+    pub cut_short: bool,
+    /// As [`EnhancedPacket::data`].
+    pub data: &'a [u8],
+    /// The block's options.
+    pub options: Options<'a>,
+    /// Drops Count when the block is an obsolete Packet Block, `None` when it is an Enhanced Packet Block.
+    pub drops_count: Option<u16>,
+}
+
 /// A packet from any of the packet blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketRef<'a> {
@@ -128,7 +159,7 @@ pub struct PacketRef<'a> {
     pub interface: u32,
     /// The interface's link type.
     pub link_type: LinkType,
-    /// `None` for a Simple Packet Block.
+    /// `None` for a Simple Packet Block and for a [`Block::UntimedPacket`].
     pub timestamp: Option<Timestamp>,
     /// Original Packet Length.
     pub original_len: u32,
@@ -162,6 +193,13 @@ impl<'a> Block<'a> {
                     data: p.data,
                 })
             }
+            Self::UntimedPacket(p) => Some(PacketRef {
+                interface: p.interface,
+                link_type: p.link_type,
+                timestamp: None,
+                original_len: p.original_len,
+                data: p.data,
+            }),
             Self::SimplePacket(p) => Some(PacketRef {
                 interface: 0,
                 link_type: p.link_type,
@@ -453,9 +491,12 @@ impl State {
         length: u32,
     ) -> Result<Block<'a>, ErrorKind> {
         let id = array(body, 0).ok_or(ErrorKind::BadBlockLength { length })?;
-        let packet = self.packet_fields(endian.u32(id), body, endian, length)?;
+        let (packet, time) = self.packet_fields(endian.u32(id), body, endian, length)?;
         self.report(&packet.options, &anomalies::ENHANCED)?;
-        Ok(Block::EnhancedPacket(packet))
+        Ok(match time {
+            Some(time) => Block::EnhancedPacket(packet.at(time)),
+            None => Block::UntimedPacket(packet),
+        })
     }
 
     fn obsolete_packet<'a>(
@@ -467,22 +508,27 @@ impl State {
         let short = ErrorKind::BadBlockLength { length };
         let id = endian.u16(array(body, 0).ok_or(short)?);
         let drops_count = endian.u16(array(body, 2).ok_or(short)?);
-        let packet = self.packet_fields(u32::from(id), body, endian, length)?;
+        let (mut packet, time) = self.packet_fields(u32::from(id), body, endian, length)?;
         self.report(&packet.options, &anomalies::OBSOLETE)?;
+        let Some(time) = time else {
+            packet.drops_count = Some(drops_count);
+            return Ok(Block::UntimedPacket(packet));
+        };
         Ok(Block::ObsoletePacket(ObsoletePacket {
             drops_count,
-            packet,
+            packet: packet.at(time),
         }))
     }
 
-    /// The fields after the first four octets, which the two packet blocks with timestamps share.
+    /// The fields after the first four octets, which the two packet blocks with timestamps share, and the time,
+    /// `None` when it cannot be held and the reader is lenient.
     fn packet_fields<'a>(
         &self,
         id: u32,
         body: &'a [u8],
         endian: Endian,
         length: u32,
-    ) -> Result<EnhancedPacket<'a>, ErrorKind> {
+    ) -> Result<(UntimedPacket<'a>, Option<Timestamp>), ErrorKind> {
         let word = |at| {
             array(body, at)
                 .map(|b| endian.u32(b))
@@ -524,29 +570,31 @@ impl State {
             });
         }
 
-        let timestamp = interface
-            .resolution
-            .timestamp(ticks, interface.offset)
-            .ok_or(if interface.resolution.units_per_second().is_none() {
-                ErrorKind::TimestampResolution {
-                    interface: id,
-                    resolution: interface.resolution.0,
-                }
-            } else {
-                ErrorKind::TimestampRange { interface: id }
-            })?;
-        Ok(EnhancedPacket {
+        // A resolution nothing can count in is a fault of the interface; a time out of range is one of this
+        // packet, which a lenient reader goes on past.
+        if interface.resolution.units_per_second().is_none() {
+            return Err(ErrorKind::TimestampResolution {
+                interface: id,
+                resolution: interface.resolution.0,
+            });
+        }
+        let time = interface.resolution.timestamp(ticks, interface.offset);
+        if self.strict && time.is_none() {
+            return Err(ErrorKind::TimestampRange { interface: id });
+        }
+        let packet = UntimedPacket {
             interface: id,
             link_type: interface.link_type,
             ticks,
-            timestamp,
             original_len,
             exceeds_original,
             exceeds_snaplen,
             cut_short,
             data,
             options,
-        })
+            drops_count: None,
+        };
+        Ok((packet, time))
     }
 
     fn simple_packet<'a>(
@@ -609,6 +657,24 @@ impl State {
     }
 }
 
+impl<'a> UntimedPacket<'a> {
+    /// These fields with a time that could be held.
+    fn at(self, timestamp: Timestamp) -> EnhancedPacket<'a> {
+        EnhancedPacket {
+            interface: self.interface,
+            link_type: self.link_type,
+            ticks: self.ticks,
+            timestamp,
+            original_len: self.original_len,
+            exceeds_original: self.exceeds_original,
+            exceeds_snaplen: self.exceeds_snaplen,
+            cut_short: self.cut_short,
+            data: self.data,
+            options: self.options,
+        }
+    }
+}
+
 /// The same 64 bits read as a two's-complement number.
 fn signed(value: u64) -> i64 {
     i64::from_ne_bytes(value.to_ne_bytes())
@@ -652,7 +718,8 @@ fn time_options(options: &Options<'_>) -> Result<(Resolution, i64), ErrorKind> {
 /// original length or above its interface's `SnapLen` is an error. A [`lenient`](Self::lenient)
 /// reader yields the packet and says so in [`EnhancedPacket::cut_short`] (or
 /// [`SimplePacket::cut_short`]), [`EnhancedPacket::exceeds_original`] and
-/// [`EnhancedPacket::exceeds_snaplen`]. Every other fault is an error in both.
+/// [`EnhancedPacket::exceeds_snaplen`]. It also reads past a timestamp that, after `if_tsoffset`, no
+/// [`Timestamp`] can hold, yielding [`Block::UntimedPacket`]. Every other fault is an error in both.
 #[derive(Clone, Debug)]
 pub struct Reader<'a> {
     rest: &'a [u8],
@@ -683,7 +750,7 @@ impl<'a> Reader<'a> {
         Self::new(input).strictness(false)
     }
 
-    /// Sets whether lying packet lengths are errors (`true`, the default) or flags.
+    /// Sets whether lying packet lengths and times out of range are errors (`true`, the default) or are read past.
     #[must_use]
     pub fn strictness(mut self, strict: bool) -> Self {
         self.state.strict = strict;
@@ -785,8 +852,8 @@ impl Feeder {
         }
     }
 
-    /// Sets whether lying packet lengths are errors (`true`, the default) or flags, as
-    /// [`Reader::strictness`] does.
+    /// Sets whether lying packet lengths and times out of range are errors (`true`, the default) or are read
+    /// past, as [`Reader::strictness`] does.
     #[must_use]
     pub fn strictness(mut self, strict: bool) -> Self {
         self.state.strict = strict;

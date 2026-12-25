@@ -155,7 +155,8 @@ pub struct Anomalies {
     pub exceeds_snaplen: bool,
     /// The file, or the packet's pcapng block, ended inside the packet (lenient reading).
     pub cut_short: bool,
-    /// The record's sub-second field is a second or more, so there is no time (lenient reading of pcap).
+    /// The time cannot be read, so there is none (lenient reading): the sub-second field of a pcap record is a second
+    /// or more, or a pcapng timestamp after `if_tsoffset` is before 1970 or past [`Timestamp`].
     pub bad_timestamp: bool,
     /// The stated frame check sequence is longer than what follows the link header.
     pub fcs_overrun: bool,
@@ -413,6 +414,13 @@ impl<'a> Source<'a> {
                 }
                 if let pcapng::Block::SimplePacket(simple) = block {
                     anomalies.cut_short = simple.cut_short;
+                }
+                if let pcapng::Block::UntimedPacket(untimed) = block {
+                    fcs_len = untimed.fcs_len().or(fcs_len);
+                    anomalies.exceeds_original = untimed.exceeds_original;
+                    anomalies.exceeds_snaplen = untimed.exceeds_snaplen;
+                    anomalies.cut_short = untimed.cut_short;
+                    anomalies.bad_timestamp = true;
                 }
                 return Some(Ok(Raw {
                     time: packet.timestamp,
@@ -1003,7 +1011,10 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                 }
                 found.nanoseconds |= packet.timestamp.nanos % 1_000 != 0;
             }
-            pcapng::Block::SimplePacket(_) => return Err(ConvertError::NoTimestamp),
+            // A strict reader yields no `UntimedPacket`; it has no time either way.
+            pcapng::Block::SimplePacket(_) | pcapng::Block::UntimedPacket(_) => {
+                return Err(ConvertError::NoTimestamp);
+            }
             pcapng::Block::Unknown { .. } => found.losses.blocks += 1,
         }
     }

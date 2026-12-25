@@ -1,6 +1,6 @@
 //! The frame check sequence length a file states: `if_fcslen` (4.2) and the FCS length bits of `epb_flags` (4.3.1).
 
-use super::{EnhancedPacket, InterfaceDescription, array};
+use super::{EnhancedPacket, InterfaceDescription, Options, UntimedPacket, array};
 
 /// `if_fcslen`, an Interface Description option (4.2).
 pub const OPT_IF_FCSLEN: u16 = 13;
@@ -40,9 +40,7 @@ impl InterfaceDescription<'_> {
 impl EnhancedPacket<'_> {
     /// The `epb_flags` word, or `None` when there is no such option or it is not four octets.
     pub(crate) fn flags_word(&self) -> Option<u32> {
-        let value = self.options.get(OPT_EPB_FLAGS)?;
-        let word = array::<4>(value, 0).filter(|_| value.len() == 4)?;
-        Some(self.options.endian().u32(word))
+        flags_word(&self.options)
     }
 
     /// Whether the `epb_flags` word says nothing but the frame check sequence length, so that a format with a place
@@ -56,7 +54,25 @@ impl EnhancedPacket<'_> {
     /// no such word or its field is zero ("not available"). It overrides the interface's `if_fcslen` (4.3.1).
     #[must_use]
     pub fn fcs_len(&self) -> Option<usize> {
-        let octets = (self.flags_word()? >> FLAGS_FCS_SHIFT) & FLAGS_FCS_MASK;
-        usize::try_from(octets).ok().filter(|&octets| octets != 0)
+        fcs_len(&self.options)
     }
+}
+
+impl UntimedPacket<'_> {
+    /// As [`EnhancedPacket::fcs_len`].
+    #[must_use]
+    pub fn fcs_len(&self) -> Option<usize> {
+        fcs_len(&self.options)
+    }
+}
+
+fn flags_word(options: &Options<'_>) -> Option<u32> {
+    let value = options.get(OPT_EPB_FLAGS)?;
+    let word = array::<4>(value, 0).filter(|_| value.len() == 4)?;
+    Some(options.endian().u32(word))
+}
+
+fn fcs_len(options: &Options<'_>) -> Option<usize> {
+    let octets = (flags_word(options)? >> FLAGS_FCS_SHIFT) & FLAGS_FCS_MASK;
+    usize::try_from(octets).ok().filter(|&octets| octets != 0)
 }
