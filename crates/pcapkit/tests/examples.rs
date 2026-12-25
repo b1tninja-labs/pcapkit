@@ -213,6 +213,27 @@ fn tcp_follow_writes_the_bytes_out() {
 }
 
 #[test]
+fn tcp_follow_does_not_overwrite_an_existing_output() {
+    let input = scratch("follow-over.pcap");
+    let file = capture(&[segment(100, 0x10, b"body")]);
+    std::fs::write(&input, &file).unwrap();
+    // The input itself is the worst thing `--out` could name.
+    let name = input.to_string_lossy().into_owned();
+    let args = [
+        name.clone(),
+        "10.0.0.2:50000".into(),
+        "10.0.0.1:80".into(),
+        "--out".into(),
+        name,
+    ];
+    let result = tcp_follow::run(&args);
+    let kept = std::fs::read(&input);
+    std::fs::remove_file(&input).unwrap();
+    assert!(result.is_err(), "an existing output is not overwritten");
+    assert_eq!(kept.unwrap(), file);
+}
+
+#[test]
 fn convert_prints_its_losses() {
     let pcap = capture(&dhcp_frames());
     let ng = convert::convert(&pcap).unwrap();

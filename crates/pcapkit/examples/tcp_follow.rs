@@ -147,7 +147,13 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
     let file = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let stream = follow(&file, from, to).map_err(|e| format!("{path}: {e}"))?;
     if let Some(out) = out {
-        std::fs::write(out, &stream.bytes).map_err(|e| format!("{out}: {e}"))?;
+        // `create_new` refuses a file that exists, the input capture among them.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(out)
+            .and_then(|mut sink| std::io::Write::write_all(&mut sink, &stream.bytes))
+            .map_err(|e| format!("{out}: {e}"))?;
     }
     Ok(render(&stream))
 }

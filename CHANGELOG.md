@@ -7,6 +7,7 @@
 - The `tcp_follow` example no longer prints `complete` when octets are missing: a segment that arrived ahead of a
   hole and was skipped, with the hole filled later, is now reported as a gap, and a payload the snapshot length cut off
   entirely marks the stream as cut. The helper in `docs/capturing.md` reports the second case too.
+- `tcp_follow --out` refuses a file that exists instead of overwriting it, which could destroy the input capture.
 
 ### Documented
 
