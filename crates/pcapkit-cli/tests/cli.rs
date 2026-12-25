@@ -316,3 +316,15 @@ fn an_output_that_is_a_directory_says_so() {
         );
     }
 }
+
+#[test]
+fn force_replaces_an_output_whose_name_is_as_long_as_a_name_may_be() {
+    let scratch = Scratch::new("long");
+    let input = scratch.file("a.pcap", &capture());
+    // 250 octets is within the 255 a file name may have, with no room for a suffix.
+    let out = scratch.file(&"o".repeat(250), b"old");
+    let forced = run(&[&"convert", &"--force", &input, &out]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
+    assert_ne!(fs::read(&out).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}

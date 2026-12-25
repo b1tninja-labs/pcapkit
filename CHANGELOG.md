@@ -41,6 +41,8 @@
   hole and was skipped, with the hole filled later, is now reported as a gap, and a payload the snapshot length cut off
   entirely marks the stream as cut. The helper in `docs/capturing.md` reports the second case too.
 - `tcp_follow --out` refuses a file that exists instead of overwriting it, which could destroy the input capture.
+- `pcapkit convert --force` no longer fails when the name of the file it replaces is too long to take a suffix: the
+  temporary file written beside it is now named `.pcapkit-<process id>.<attempt>.tmp`.
 
 ### Documented
 
