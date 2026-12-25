@@ -216,7 +216,7 @@ pub fn layers(captured: Captured<'_>) -> Layers<'_> {
             anomalies.flags.insert(Flags::BAD_LENGTH);
         }
         if let Some(version) = version {
-            let layered = net::decode_verifying(body, Some(version));
+            let mut layered = net::decode_verifying(body, Some(version));
             payload = layered.payload;
             let mut net_flags = layered.flags;
             // A length that claims more than a whole frame holds is wrong; only a frame that was cut can be
@@ -226,6 +226,10 @@ pub fn layers(captured: Captured<'_>) -> Layers<'_> {
                 net_flags.insert(Flags::BAD_LENGTH);
             }
             anomalies.flags.insert(net_flags);
+            // With no Total Length, only the frame can say the capture cut the packet.
+            if missing > fcs_len && net::lacks_total_length(&layered) {
+                layered.flags.insert(Flags::TRUNCATED);
+            }
             anomalies.net_error = layered.error;
             ip = Some(layered);
         }

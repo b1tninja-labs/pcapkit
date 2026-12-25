@@ -2,8 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- `net::Layered::ports`, the UDP or TCP ports, also of a header the capture cut.
+
+### Changed
+
+- The layered decoder (`net::decode`, `decode::layers`) and the flow view decode UDP and TCP behind IPv4 and IPv6
+  authentication headers (RFC 4302), over at most `limits::MAX_EXT_HEADERS` of them; such a packet is now
+  `flow::Protocol::Udp` or `Tcp`, not `Ip(51)`. An authentication header of an impossible length is flagged
+  `BAD_LENGTH`. `ip4::parse` and `ip6::parse` are unchanged.
+- An unfragmented IPv4 packet with a Total Length of zero, as captured ahead of TCP segmentation offload, now has a
+  network and a transport layer in the layered decoder and the flow view, read to the end of the frame and flagged
+  `BAD_LENGTH` (and `TRUNCATED` when the capture cut it), where it had `net::Error::BadLength` and no addresses.
+  `ip4::parse` still refuses it.
+
 ### Fixed
 
+- A UDP or TCP header that the capture cut after its first four octets no longer loses its ports: the flow view's
+  endpoints hold them, so `PortFilter` matches the packet. `Packet::tcp` and `Packet::udp` are still `None` and the
+  packet is still flagged truncated.
+- The `tcp_follow` example and the helper in `docs/capturing.md` no longer call a stream complete when the capture cut
+  into the TCP header of a segment of it.
 - The `tcp_follow` example no longer prints `complete` when octets are missing: a segment that arrived ahead of a
   hole and was skipped, with the hole filled later, is now reported as a gap, and a payload the snapshot length cut off
   entirely marks the stream as cut. The helper in `docs/capturing.md` reports the second case too.

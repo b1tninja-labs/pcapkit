@@ -123,6 +123,15 @@ fn a_segment_whose_payload_was_cut_off_entirely_is_reported() {
 }
 
 #[test]
+fn a_segment_cut_inside_its_tcp_header_is_reported() {
+    let frames = [segment(100, ACK, b"abc"), segment(103, ACK, b"defgh")];
+    // Five octets of payload and four or nineteen of the header.
+    for cut in [9, 24] {
+        assert_eq!(run_cut(&frames, cut), (b"abc".to_vec(), true), "{cut}");
+    }
+}
+
+#[test]
 fn a_fragmented_segment_is_reported() {
     let mut first = segment(100, ACK, b"abcd");
     // More fragments, offset 0: the IPv4 flags octet follows the 14 of the Ethernet header by 6 (RFC 791 3.1).

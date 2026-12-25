@@ -254,6 +254,14 @@ impl Packet<'_> {
 /// Fails when the header is cut short, the version is not 4, the IHL is below five, or the total
 /// length is below the header length.
 pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
+    parse_as(bytes, false)
+}
+
+/// [`parse`], except that with `offload` a Total Length of zero on an unfragmented packet is read as "up to the end of
+/// the input" and flagged [`Flags::BAD_LENGTH`]. A sender that leaves segmentation to its network adapter captures
+/// such packets. RFC 791 3.1 counts the header in the Total Length, so zero is never right and the reading is a guess,
+/// the one Wireshark makes; only the layered decoder asks for it. The header keeps the zero it has.
+pub(super) fn parse_as(bytes: &[u8], offload: bool) -> Result<Packet<'_>, Error> {
     let truncated = |need| Error::Truncated {
         layer: Layer::Ip4,
         need,
@@ -276,14 +284,20 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
         return Err(truncated(header_len));
     }
     let total_length = be16(bytes, 2);
-    let total = usize::from(total_length);
+    // The More Fragments bit and the offset: a fragment is not what an adapter is handed to cut up.
+    let word = be16(bytes, 6);
+    let guessed = offload && total_length == 0 && (word & 0x2000, word & 0x1fff) == (0, 0);
+    let total = if guessed {
+        bytes.len()
+    } else {
+        usize::from(total_length)
+    };
     if total < header_len {
         return Err(Error::BadLength {
             layer: Layer::Ip4,
             value: total,
         });
     }
-    let word = be16(bytes, 6);
     let header = Header {
         raw: &bytes[..header_len],
         tos: bytes[1],
@@ -301,6 +315,9 @@ pub fn parse(bytes: &[u8]) -> Result<Packet<'_>, Error> {
     };
 
     let mut flags = Flags::EMPTY;
+    if guessed {
+        flags.insert(Flags::BAD_LENGTH);
+    }
     if total > bytes.len() {
         flags.insert(Flags::TRUNCATED);
     }

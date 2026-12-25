@@ -326,3 +326,44 @@ fn tcp_follow_reports_payloads_cut_off_entirely_by_the_snapshot_length() {
     assert!(stream.cut);
     assert!(!tcp_follow::render(&stream).contains("complete"));
 }
+
+#[test]
+fn tcp_follow_reports_a_last_segment_cut_inside_its_tcp_header() {
+    let (from, to) = (end(2, 50_000), end(1, 80));
+    let (first, last) = (segment(100, 0x10, b"one"), segment(103, 0x10, b"two"));
+    let header = Header::new(
+        ByteOrder::Little,
+        Resolution::Micros,
+        65_535,
+        linktype::ETHERNET,
+    )
+    .unwrap();
+    // Ethernet and IPv4 take 34 octets: keep all the ports, or not even those.
+    for kept in [34 + 16, 34 + 2, 34] {
+        let mut writer = Writer::new(Vec::new(), header).unwrap();
+        for (data, kept) in [(&first, first.len()), (&last, kept)] {
+            let original = u32::try_from(data.len()).unwrap();
+            writer
+                .write_record(Timestamp::new(1, 0).unwrap(), original, &data[..kept])
+                .unwrap();
+        }
+        let file = writer.into_inner();
+        let stream = tcp_follow::follow(&file, from, to).unwrap();
+        assert_eq!(stream.bytes, b"one");
+        assert!(stream.cut, "{kept}");
+        assert!(!tcp_follow::render(&stream).contains("complete"));
+    }
+    // Another flow's cut header says nothing about this one.
+    let other = tcp(50_001, 80, 1, 0x10, b"x");
+    let other = ipv4(6, [10, 0, 0, 2], [10, 0, 0, 1], &other);
+    let other = frame(SERVER, CLIENT, &[], 0x0800, &other);
+    let mut writer = Writer::new(Vec::new(), header).unwrap();
+    let time = Timestamp::new(1, 0).unwrap();
+    let original = |data: &[u8]| u32::try_from(data.len()).unwrap();
+    writer.write_record(time, original(&first), &first).unwrap();
+    writer
+        .write_record(time, original(&other), &other[..34 + 16])
+        .unwrap();
+    let stream = tcp_follow::follow(&writer.into_inner(), from, to).unwrap();
+    assert!(!stream.cut);
+}
