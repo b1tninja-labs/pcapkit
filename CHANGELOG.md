@@ -13,7 +13,8 @@
 
 - `Resolution::ticks` (and so `pcapng::Writer::ticks`), with units of a nanosecond or longer, gives a time that some
   count reads as that count, instead of always cutting to the unit before it. With `if_tsresol` 2^-10 to 2^-29 the result
-  for such a time is one higher than before; any other time is cut as before.
+  is one higher than before where that count's instant is not a
+  whole number of nanoseconds; otherwise the result is unchanged.
 - The layered decoder (`net::decode`, `decode::layers`) and the flow view decode UDP and TCP behind IPv4 and IPv6
   authentication headers (RFC 4302), over at most `limits::MAX_EXT_HEADERS` of them; such a packet is now
   `flow::Protocol::Udp` or `Tcp`, not `Ip(51)`. An authentication header of an impossible length is flagged
