@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documented
+
+- `docs/interop.md`: a comparison with `tshark`, `capinfos` and `editcap` over generated captures, and the verdict
+  on each disagreement. It found no defect; no code changed.
+
 ## 0.2.0 (2026-12-19)
 
 ### Added
