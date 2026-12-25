@@ -98,7 +98,9 @@ impl std::error::Error for Error {}
 pub struct Endpoint {
     /// The IP address.
     pub address: IpAddr,
-    /// The UDP or TCP port, when the transport header was read.
+    /// The UDP or TCP port: that of the transport header, or, when the capture cut the header after its first four
+    /// octets, the one they hold ([`Layered::ports`]); [`Packet::tcp`] and [`Packet::udp`] are then `None` and the
+    /// anomalies say the packet was truncated.
     pub port: Option<u16>,
 }
 
@@ -115,7 +117,8 @@ impl fmt::Display for Endpoint {
 /// What a packet carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {
-    /// UDP. The ports are absent for a later fragment or a header that could not be read.
+    /// UDP, directly or behind authentication headers. The ports are absent for a later fragment or a header whose
+    /// ports could not be read.
     Udp,
     /// TCP, with the same reservation.
     Tcp,
@@ -549,6 +552,13 @@ fn decode<'a>(index: u64, raw: &Raw<'a>) -> Packet<'a> {
                 layered.flags.remove(net::Flags::TRUNCATED);
                 layered.flags.insert(net::Flags::BAD_LENGTH);
             }
+            // With no Total Length, only the frame can say the capture cut the packet.
+            if usize::try_from(raw.original_len)
+                .is_ok_and(|original| original.saturating_sub(raw.data.len()) > raw.fcs_len)
+                && net::lacks_total_length(&layered)
+            {
+                layered.flags.insert(net::Flags::TRUNCATED);
+            }
             payload = layered.payload;
             anomalies.net = layered.flags;
             anomalies.net_error = layered.error;
@@ -585,10 +595,13 @@ fn ends(ip: Option<&Layered<'_>>) -> (Option<Endpoint>, Option<Endpoint>, Protoc
         Some(Network::V6Header(h)) => (h.src.into(), h.dst.into(), h.next_header),
         None => return (None, None, Protocol::Other),
     };
-    let (source_port, destination_port) = match layered.transport {
-        Some(Transport::Udp(u)) => (Some(u.src_port), Some(u.dst_port)),
-        Some(Transport::Tcp(t)) => (Some(t.src_port), Some(t.dst_port)),
-        None => (None, None),
+    let (source_port, destination_port) = layered
+        .ports()
+        .map_or((None, None), |(s, d)| (Some(s), Some(d)));
+    // Behind authentication headers, what they carry names the packet when it is UDP or TCP.
+    let number = match net::upper(layered) {
+        Some((inner @ (protocol::UDP | protocol::TCP), _)) => inner,
+        _ => number,
     };
     let protocol = match number {
         protocol::UDP => Protocol::Udp,

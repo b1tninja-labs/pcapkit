@@ -16,6 +16,7 @@ pub mod tcp;
 pub mod udp;
 
 pub use decode::{IpVersion, Layered, Network, Transport, decode, decode_verifying};
+pub(crate) use decode::{lacks_total_length, upper};
 
 /// IP protocol and next-header numbers, from the IANA "Assigned Internet Protocol Numbers"
 /// registry.
@@ -32,7 +33,8 @@ pub mod protocol {
     pub const IPV6_FRAGMENT: u8 = 44;
     /// Encapsulating security payload. Reported as the upper-layer protocol.
     pub const ESP: u8 = 50;
-    /// Authentication header. Reported as the upper-layer protocol, not walked.
+    /// Authentication header. [`super::ip6::parse`] and [`super::ip4::parse`] report it as the upper-layer protocol;
+    /// [`super::decode()`] steps over it to reach UDP or TCP.
     pub const AH: u8 = 51;
     /// `ICMPv6`.
     pub const ICMPV6: u8 = 58;

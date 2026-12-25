@@ -99,7 +99,7 @@ payloads of one direction yourself. This is an example to copy, not part of the 
 `flow::Endpoint` values, as in `Packet::source` and `Packet::destination`.
 
 ```rust
-use pcapkit::flow::{self, Endpoint};
+use pcapkit::flow::{self, Endpoint, Protocol};
 use pcapkit::net::{Flags, tcp::Control};
 
 /// The bytes `from` sent `to`, in order up to the first hole, and whether any captured or cut-off data is missing.
@@ -108,7 +108,19 @@ pub fn stream(file: &[u8], from: Endpoint, to: Endpoint) -> Result<(Vec<u8>, boo
     let (mut bytes, mut state, mut cut) = (Vec::new(), None, false);
     for packet in flow::packets(file)? {
         let packet = packet?;
-        let Some(tcp) = packet.tcp() else { continue };
+        let Some(tcp) = packet.tcp() else {
+            // The capture cut into a TCP header: of this direction, or too short to have the ports that would tell.
+            let may_be = |seen: Option<Endpoint>, wanted: Endpoint| {
+                seen.is_some_and(|end| {
+                    end.address == wanted.address && (end.port.is_none() || end.port == wanted.port)
+                })
+            };
+            cut |= packet.protocol == Protocol::Tcp
+                && packet.anomalies.net.contains(Flags::TRUNCATED)
+                && may_be(packet.source, from)
+                && may_be(packet.destination, to);
+            continue;
+        };
         if (packet.source, packet.destination) != (Some(from), Some(to)) {
             continue;
         }

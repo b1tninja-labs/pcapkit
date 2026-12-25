@@ -7,12 +7,21 @@
 - `pcapng::Block::UntimedPacket` and `pcapng::UntimedPacket`: what a lenient reader yields for an Enhanced or obsolete
   Packet Block whose time after `if_tsoffset` is before 1970 or past `Timestamp`
   (draft-ietf-opsawg-pcapng-06, 4.2, 4.3).
+- `net::Layered::ports`, the UDP or TCP ports, also of a header the capture cut.
 
 ### Changed
 
 - `Resolution::ticks` (and so `pcapng::Writer::ticks`), with units of a nanosecond or longer, gives a time that some
   count reads as that count, instead of always cutting to the unit before it. With `if_tsresol` 2^-10 to 2^-29 the result
   for such a time is one higher than before; any other time is cut as before.
+- The layered decoder (`net::decode`, `decode::layers`) and the flow view decode UDP and TCP behind IPv4 and IPv6
+  authentication headers (RFC 4302), over at most `limits::MAX_EXT_HEADERS` of them; such a packet is now
+  `flow::Protocol::Udp` or `Tcp`, not `Ip(51)`. An authentication header of an impossible length is flagged
+  `BAD_LENGTH`. `ip4::parse` and `ip6::parse` are unchanged.
+- An unfragmented IPv4 packet with a Total Length of zero, as captured ahead of TCP segmentation offload, now has a
+  network and a transport layer in the layered decoder and the flow view, read to the end of the frame and flagged
+  `BAD_LENGTH` (and `TRUNCATED` when the capture cut it), where it had `net::Error::BadLength` and no addresses.
+  `ip4::parse` still refuses it.
 
 ### Fixed
 
@@ -22,6 +31,11 @@
 - A timestamp of a power-of-two resolution from 2^-10 to 2^-29, read and written again with `Writer::ticks`, no longer
   comes out one unit low. Units finer than a nanosecond (2^-30, 10^-10 and finer) can still come back lower, because a
   `Timestamp` holds nanoseconds; the time read from them is the same.
+- A UDP or TCP header that the capture cut after its first four octets no longer loses its ports: the flow view's
+  endpoints hold them, so `PortFilter` matches the packet. `Packet::tcp` and `Packet::udp` are still `None` and the
+  packet is still flagged truncated.
+- The `tcp_follow` example and the helper in `docs/capturing.md` no longer call a stream complete when the capture cut
+  into the TCP header of a segment of it.
 - The `tcp_follow` example no longer prints `complete` when octets are missing: a segment that arrived ahead of a
   hole and was skipped, with the hole filled later, is now reported as a gap, and a payload the snapshot length cut off
   entirely marks the stream as cut. The helper in `docs/capturing.md` reports the second case too.

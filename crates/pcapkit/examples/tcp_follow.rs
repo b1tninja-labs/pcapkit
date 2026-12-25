@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use pcapkit::flow::{self, Endpoint};
+use pcapkit::flow::{self, Endpoint, Packet, Protocol};
 use pcapkit::net::{Flags, tcp::Control};
 
 /// Sequence numbers wrap: a difference below this counts as "not before".
@@ -37,8 +37,22 @@ pub struct Stream {
     pub gaps: Vec<Gap>,
     /// Segments with data that were joined or partly joined.
     pub segments: u64,
-    /// A segment was cut by the capture's snapshot length or was an IP fragment, so octets are missing.
+    /// A segment was cut by the capture's snapshot length, in its data or its TCP header, or was an IP fragment, so
+    /// octets are missing.
     pub cut: bool,
+}
+
+/// Whether the capture cut into the TCP header of a packet that is, or without its ports may be, of this direction.
+fn header_cut(packet: &Packet<'_>, from: Endpoint, to: Endpoint) -> bool {
+    let may_be = |seen: Option<Endpoint>, wanted: Endpoint| {
+        seen.is_some_and(|end| {
+            end.address == wanted.address && (end.port.is_none() || end.port == wanted.port)
+        })
+    };
+    packet.protocol == Protocol::Tcp
+        && packet.anomalies.net.contains(Flags::TRUNCATED)
+        && may_be(packet.source, from)
+        && may_be(packet.destination, to)
 }
 
 /// The bytes `from` sent `to`.
@@ -48,7 +62,10 @@ pub(crate) fn follow(file: &[u8], from: Endpoint, to: Endpoint) -> Result<Stream
     let mut gaps: Vec<Gap> = Vec::new();
     for packet in flow::packets(file)? {
         let packet = packet?;
-        let Some(tcp) = packet.tcp() else { continue };
+        let Some(tcp) = packet.tcp() else {
+            stream.cut |= header_cut(&packet, from, to);
+            continue;
+        };
         if (packet.source, packet.destination) != (Some(from), Some(to)) {
             continue;
         }
