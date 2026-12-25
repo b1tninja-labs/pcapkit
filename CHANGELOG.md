@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The `tcp_follow` example no longer prints `complete` when octets are missing: a segment that arrived ahead of a
+  hole and was skipped, with the hole filled later, is now reported as a gap, and a payload the snapshot length cut off
+  entirely marks the stream as cut. The helper in `docs/capturing.md` reports the second case too.
+
+### Documented
+
+- `pcapng::OptionAnomalies`: a lenient reader still fails on an `if_tsresol` or `if_tsoffset` of the wrong length or
+  given twice, because the timestamps of the interface cannot be read without them.
+
 ## 0.2.0 (2026-12-19)
 
 ### Added

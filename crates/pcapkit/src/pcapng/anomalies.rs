@@ -78,6 +78,9 @@ pub(super) const OBSOLETE: [Rule; 2] = [
 /// What the option list of a block says against the draft's option tables, without any of it being an error to a
 /// lenient reader (3.5: a reader SHOULD report an option of invalid length, and MAY ignore it).
 ///
+/// The exception is `if_tsresol` and `if_tsoffset`: a wrong length or a second copy makes the timestamps
+/// unreadable, so a lenient reader fails on those too, and an [`InterfaceDescription`] it yields never has one.
+///
 /// Codes the tables do not list (unknown, local-use and the Name Resolution or Statistics options of blocks that are
 /// not interpreted) are never reported. A packet block cut short has no options, so reports none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

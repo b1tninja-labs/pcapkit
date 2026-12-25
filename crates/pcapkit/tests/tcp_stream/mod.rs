@@ -14,11 +14,11 @@ pub fn stream(file: &[u8], from: Endpoint, to: Endpoint) -> Result<(Vec<u8>, boo
         let syn = u32::from(tcp.control.has(Control::SYN));
         let first = tcp.sequence.wrapping_add(syn);
         let (next, reach) = state.get_or_insert((first, first));
+        cut |= packet.anomalies.net.contains(Flags::TRUNCATED);
+        cut |= packet.anomalies.net.contains(Flags::FRAGMENT);
         if tcp.payload.is_empty() {
             continue;
         }
-        cut |= packet.anomalies.net.contains(Flags::TRUNCATED);
-        cut |= packet.anomalies.net.contains(Flags::FRAGMENT);
         let end = first.wrapping_add(u32::try_from(tcp.payload.len()).unwrap_or(HALF));
         if end.wrapping_sub(*reach) < HALF {
             *reach = end;
