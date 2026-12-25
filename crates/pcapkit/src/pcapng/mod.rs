@@ -46,7 +46,7 @@ pub use fcs::{OPT_EPB_FLAGS, OPT_IF_FCSLEN};
 pub use options::{OptionIter, Options, RawOption};
 pub use reader::{
     Block, EnhancedPacket, Feeder, InterfaceDescription, ObsoletePacket, PacketRef, Packets,
-    Reader, SectionHeader, SimplePacket,
+    Reader, SectionHeader, SimplePacket, UntimedPacket,
 };
 pub use time::Resolution;
 pub use writer::{PacketRecord, WriteError, Writer};

@@ -2,7 +2,9 @@
 //! option may not have, a single option given twice, and `opt_endofopt` given twice.
 
 use super::{EnhancedPacket, OPT_END_OF_OPTIONS};
-use super::{ErrorKind, InterfaceDescription, ObsoletePacket, Options, SectionHeader};
+use super::{
+    ErrorKind, InterfaceDescription, ObsoletePacket, Options, SectionHeader, UntimedPacket,
+};
 
 /// The length an option may have.
 #[derive(Clone, Copy)]
@@ -185,6 +187,19 @@ impl EnhancedPacket<'_> {
     #[must_use]
     pub fn option_anomalies(&self) -> OptionAnomalies {
         scan(&self.options, &ENHANCED).0
+    }
+}
+
+impl UntimedPacket<'_> {
+    /// What this packet's options say against the table of its block, Table 4 (4.3) or Table 10 (Appendix A),
+    /// and Table 1 (3.5).
+    #[must_use]
+    pub fn option_anomalies(&self) -> OptionAnomalies {
+        if self.drops_count.is_some() {
+            scan(&self.options, &OBSOLETE).0
+        } else {
+            scan(&self.options, &ENHANCED).0
+        }
     }
 }
 

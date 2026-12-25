@@ -354,7 +354,7 @@ impl<W: io::Write> Writer<W> {
             .ok_or(WriteError::Invalid(ErrorKind::UnknownInterface { id }))
     }
 
-    /// The timestamp field for `time` on `interface`, truncated to its resolution.
+    /// The timestamp field for `time` on `interface`, in its units, as [`Resolution::ticks`] counts them.
     ///
     /// # Errors
     ///

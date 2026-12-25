@@ -39,9 +39,15 @@ impl Resolution {
         Timestamp::new(secs, u32::try_from(nanos).ok()?)
     }
 
-    /// The count of units for `time` on an interface with `offset` seconds, truncated to the
-    /// resolution when that is coarser than a nanosecond. `None` when the count does not fit 64 bits or would be negative, or `time.nanos` is a
-    /// second or more.
+    /// The count of units for `time` on an interface with `offset` seconds. `None` when the count does not fit 64
+    /// bits or would be negative, or `time.nanos` is a second or more.
+    ///
+    /// With units of a nanosecond or longer, a time that [`timestamp`](Self::timestamp) makes of a count gives that
+    /// count back, so ticks read and written again are unchanged, power-of-two units (whose times are not whole
+    /// nanoseconds) included. Any other time is truncated to the unit before it.
+    ///
+    /// With units finer than a nanosecond several counts read as one time, and the smallest of them is given: the
+    /// time survives a round trip, the count may come back lower.
     #[must_use]
     pub fn ticks(self, time: Timestamp, offset: i64) -> Option<u64> {
         if u128::from(time.nanos) >= NANOS {
@@ -51,10 +57,11 @@ impl Resolution {
         let secs = i128::from(time.secs) - i128::from(offset);
         let whole = u64::try_from(secs).ok()?.checked_mul(per_second)?;
         let scaled = u128::from(time.nanos) * u128::from(per_second);
-        // Units finer than a nanosecond round up, so that reading the count back gives `time`
-        // again; coarser units round down.
-        let fraction = if u128::from(per_second) >= NANOS {
-            scaled.div_ceil(NANOS)
+        // The first unit at or after `time` is the answer when it reads back as `time`, which with units finer
+        // than a nanosecond it always does. Otherwise, the unit before `time`.
+        let next = scaled.div_ceil(NANOS);
+        let fraction = if next * NANOS / u128::from(per_second) == u128::from(time.nanos) {
+            next
         } else {
             scaled / NANOS
         };
