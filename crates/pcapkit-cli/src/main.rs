@@ -6,7 +6,7 @@ mod report;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use args::Command;
@@ -195,9 +195,9 @@ fn write_output(
     // earlier run with the same process id is not overwritten or trusted: the next name is tried.
     let mut attempt = 0u32;
     let (mut file, temporary) = loop {
-        let mut name = target.clone().into_os_string();
-        name.push(format!(".{}.{attempt}.tmp", std::process::id()));
-        let temporary = PathBuf::from(name);
+        // Not made from the target's name, which may already be as long as a name can be.
+        let temporary =
+            target.with_file_name(format!(".pcapkit-{}.{attempt}.tmp", std::process::id()));
         match create.open(&temporary) {
             Ok(file) => break (file, temporary),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
@@ -275,7 +275,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let output = directory.join("out");
         std::fs::write(&output, b"old").unwrap();
-        let stale = directory.join(format!("out.{}.tmp", std::process::id()));
+        let stale = directory.join(format!(".pcapkit-{}.0.tmp", std::process::id()));
         std::fs::write(&stale, b"leftover").unwrap();
         write_output(&output, true, |file| file.write_all(b"new")).unwrap();
         assert_eq!(std::fs::read(&output).unwrap(), b"new");
