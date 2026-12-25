@@ -261,3 +261,47 @@ fn convert_refuses_bad_input_and_an_existing_output() {
     assert_eq!(flow::detect(&written.unwrap()), Some(Format::Pcapng));
     assert!(second.is_err(), "an existing output is not overwritten");
 }
+
+#[test]
+fn tcp_follow_does_not_call_a_stream_complete_when_a_segment_ahead_of_a_hole_was_left_out() {
+    let (from, to) = (end(2, 50_000), end(1, 80));
+    // "three" arrives before "two" and is not held, so filling the hole does not bring it back.
+    let reordered = capture(&[
+        segment(100, 0x10, b"one"),
+        segment(106, 0x10, b"three"),
+        segment(103, 0x10, b"two"),
+    ]);
+    let stream = tcp_follow::follow(&reordered, from, to).unwrap();
+    assert_eq!(stream.bytes, b"onetwo");
+    assert_eq!(
+        stream.gaps,
+        [tcp_follow::Gap {
+            sequence: 106,
+            missing: 5
+        }]
+    );
+    assert!(!tcp_follow::render(&stream).contains("complete"));
+}
+
+#[test]
+fn tcp_follow_reports_payloads_cut_off_entirely_by_the_snapshot_length() {
+    let (from, to) = (end(2, 50_000), end(1, 80));
+    let data = segment(100, 0x10, b"body");
+    let header = Header::new(
+        ByteOrder::Little,
+        Resolution::Micros,
+        54,
+        linktype::ETHERNET,
+    )
+    .unwrap();
+    let mut writer = Writer::new(Vec::new(), header).unwrap();
+    let original = u32::try_from(data.len()).unwrap();
+    // Ethernet, IPv4 and TCP headers only.
+    writer
+        .write_record(Timestamp::new(1, 0).unwrap(), original, &data[..54])
+        .unwrap();
+    let stream = tcp_follow::follow(&writer.into_inner(), from, to).unwrap();
+    assert_eq!(stream.bytes, b"");
+    assert!(stream.cut);
+    assert!(!tcp_follow::render(&stream).contains("complete"));
+}

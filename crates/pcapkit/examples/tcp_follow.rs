@@ -18,7 +18,8 @@ const HALF: u32 = 1 << 31;
 /// The most holes remembered, so that a hostile capture cannot grow the list without bound.
 const MAX_GAPS: usize = 64;
 
-/// Octets never captured: `missing` octets starting at sequence number `sequence`.
+/// Octets not in the stream: `missing` octets starting at sequence number `sequence`, never captured, or captured
+/// ahead of a hole and not held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gap {
     /// The first octet missing.
@@ -54,11 +55,12 @@ pub(crate) fn follow(file: &[u8], from: Endpoint, to: Endpoint) -> Result<Stream
         let syn = u32::from(tcp.control.has(Control::SYN));
         let first = tcp.sequence.wrapping_add(syn);
         let (next, reach) = state.get_or_insert((first, first));
+        // Before the payload is looked at: a cut can take all of it.
+        stream.cut |= packet.anomalies.net.contains(Flags::TRUNCATED)
+            || packet.anomalies.net.contains(Flags::FRAGMENT);
         if tcp.payload.is_empty() {
             continue;
         }
-        stream.cut |= packet.anomalies.net.contains(Flags::TRUNCATED)
-            || packet.anomalies.net.contains(Flags::FRAGMENT);
         let end = first.wrapping_add(u32::try_from(tcp.payload.len()).unwrap_or(HALF));
         if end.wrapping_sub(*reach) < HALF {
             *reach = end;
@@ -78,9 +80,16 @@ pub(crate) fn follow(file: &[u8], from: Endpoint, to: Endpoint) -> Result<Stream
             });
         }
     }
-    if let Some((next, _)) = state {
+    if let Some((next, reach)) = state {
         // A hole the stream later passed was filled by a late segment.
         gaps.retain(|g| !(1..HALF).contains(&next.wrapping_sub(g.sequence)));
+        // The segments skipped behind such a hole are still not in the stream.
+        if next != reach && !gaps.iter().any(|g| g.sequence == next) {
+            gaps.push(Gap {
+                sequence: next,
+                missing: reach.wrapping_sub(next),
+            });
+        }
     }
     stream.gaps = gaps;
     Ok(stream)

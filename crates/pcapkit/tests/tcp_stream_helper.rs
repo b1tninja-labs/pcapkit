@@ -117,6 +117,12 @@ fn a_segment_cut_by_the_capture_is_reported() {
 }
 
 #[test]
+fn a_segment_whose_payload_was_cut_off_entirely_is_reported() {
+    let frames = [segment(100, ACK, b"abc"), segment(103, ACK, b"defgh")];
+    assert_eq!(run_cut(&frames, 5), (b"abc".to_vec(), true));
+}
+
+#[test]
 fn a_fragmented_segment_is_reported() {
     let mut first = segment(100, ACK, b"abcd");
     // More fragments, offset 0: the IPv4 flags octet follows the 14 of the Ethernet header by 6 (RFC 791 3.1).
