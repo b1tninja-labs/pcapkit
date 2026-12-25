@@ -12,6 +12,8 @@
 
 - `pcapng::OptionAnomalies`: a lenient reader still fails on an `if_tsresol` or `if_tsoffset` of the wrong length or
   given twice, because the timestamps of the interface cannot be read without them.
+- `docs/interop.md`: a comparison with `tshark`, `capinfos` and `editcap` over generated captures, and the verdict
+  on each disagreement. It found no defect; no code changed.
 
 ## 0.2.0 (2026-12-19)
 
