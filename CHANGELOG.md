@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Converting pcapng to pcap (`flow::convert`) no longer keeps an entry for every interface of every section: the
+  memory of its first pass, apart from the output, is now bounded by `limits::MAX_INTERFACES` instead of growing with
+  the file (before, it was linear, up to about twice the input). The result is unchanged.
+
 ## 0.3.0 (2026-12-25)
 
 ### Added
