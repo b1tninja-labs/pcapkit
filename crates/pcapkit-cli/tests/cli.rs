@@ -328,3 +328,171 @@ fn force_replaces_an_output_whose_name_is_as_long_as_a_name_may_be() {
     assert_ne!(fs::read(&out).unwrap(), b"old");
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
 }
+
+/// Another path to the same local file, which its canonical form does not give away.
+#[test]
+#[cfg(windows)]
+fn convert_never_writes_over_its_input_through_a_share() {
+    let scratch = Scratch::new("share");
+    let original = capture();
+    let pcap = scratch.file("a.pcap", &original);
+    let path = pcap.to_str().unwrap();
+    let unc = PathBuf::from(format!(r"\\localhost\{}${}", &path[..1], &path[2..]));
+    if fs::metadata(&unc).is_err() {
+        eprintln!("not tested: no administrative share at {}", unc.display());
+        return;
+    }
+    for (input, output) in [(&pcap, &unc), (&unc, &pcap)] {
+        let refused = run(&[&"convert", &"--force", input, output]);
+        assert_eq!(refused.status.code(), Some(1), "{output:?}");
+        assert!(text(&refused.stderr).contains("same file"), "{output:?}");
+        assert_eq!(fs::read(&pcap).unwrap(), original);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn convert_reads_a_capture_that_another_process_has_open_for_writing() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new("writer");
+    let pcap = scratch.file("a.pcap", &capture());
+    let out = scratch.file("out", b"precious");
+    let writer = fs::OpenOptions::new().append(true).open(&pcap).unwrap();
+    let forced = run(&[&"convert", &"--force", &pcap, &out]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
+    assert_ne!(fs::read(&out).unwrap(), b"precious");
+    drop(writer);
+
+    // A handle with the right to delete the input hides whether an existing output is that file.
+    let deleter = fs::OpenOptions::new()
+        .access_mode(0x0001_0000)
+        .open(&pcap)
+        .unwrap();
+    fs::write(&out, b"precious").unwrap();
+    let refused = run(&[&"convert", &"--force", &pcap, &out]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).contains("write to a new file"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert_eq!(fs::read(&out).unwrap(), b"precious");
+    let new = run(&[&"convert", &pcap, &scratch.0.join("new")]);
+    assert_eq!(new.status.code(), Some(0), "{}", text(&new.stderr));
+    drop(deleter);
+}
+
+#[cfg(unix)]
+mod standard_streams {
+    use std::fs::{self, OpenOptions};
+    use std::process::{Command, Stdio};
+
+    use super::{Scratch, capture, run, text};
+
+    /// What `convert` writes into a file for [`capture`].
+    fn converted(scratch: &Scratch) -> Vec<u8> {
+        let input = scratch.file("ref.pcap", &capture());
+        let output = scratch.0.join("ref.pcapng");
+        assert!(run(&[&"convert", &input, &output]).status.success());
+        fs::read(output).unwrap()
+    }
+
+    #[test]
+    fn a_piped_standard_output_gets_the_capture_and_nothing_else() {
+        let scratch = Scratch::new("pipe");
+        let expected = converted(&scratch);
+        let input = scratch.file("a.pcap", &capture());
+        let output = run(&[&"convert", &"--force", &input, &"/dev/stdout"]);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        assert_eq!(output.stdout, expected);
+        assert!(text(&output.stderr).starts_with("wrote 3 packets"));
+    }
+
+    #[test]
+    fn a_redirected_standard_output_is_written_and_not_replaced() {
+        let scratch = Scratch::new("append");
+        let expected = converted(&scratch);
+        let input = scratch.file("a.pcap", &capture());
+        let log = scratch.file("log", b"HEADER");
+        let append = || OpenOptions::new().append(true).open(&log).unwrap();
+        let convert = |input: &std::path::Path| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_pcapkit"));
+            command.args(["convert", "--force"]).arg(input);
+            command
+        };
+        let status = convert(&input)
+            .arg("/dev/stdout")
+            .stdout(append())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read(&log).unwrap(), [b"HEADER", &expected[..]].concat());
+
+        // With both streams there, as with `> file 2>&1`, nothing is said.
+        fs::write(&log, b"").unwrap();
+        let file = append();
+        let status = convert(&input)
+            .arg("/dev/stderr")
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read(&log).unwrap(), expected);
+
+        // Appending to another name of the input would change the input.
+        let link = scratch.0.join("link");
+        fs::hard_link(&input, &link).unwrap();
+        let stdout = OpenOptions::new().append(true).open(&link).unwrap();
+        let output = convert(&input)
+            .arg("/dev/stdout")
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(text(&output.stderr).contains("same file"));
+        assert_eq!(fs::read(&input).unwrap(), capture());
+    }
+}
+
+/// One file under two paths that are both canonical. The mounts are made in a user namespace, which needs no root.
+#[test]
+#[cfg(target_os = "linux")]
+fn convert_never_writes_over_its_input_through_a_bind_mount() {
+    let namespace = |script: &str, directory: &Path| {
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c", script, "sh"])
+            .arg(env!("CARGO_BIN_EXE_pcapkit"))
+            .current_dir(directory)
+            .output()
+    };
+    let scratch = Scratch::new("bind");
+    if !namespace("true", &scratch.0).is_ok_and(|o| o.status.success()) {
+        eprintln!("not tested: no unprivileged user namespaces");
+        return;
+    }
+    let original = capture();
+    let pcap = scratch.file("a", &original);
+    scratch.file("b", b"");
+    fs::create_dir(scratch.0.join("d")).unwrap();
+    fs::create_dir(scratch.0.join("m")).unwrap();
+    let inner = scratch.file("d/a", &original);
+    for (script, input) in [
+        (
+            r#"mount --bind a b && exec "$1" convert --force b a"#,
+            &pcap,
+        ),
+        (
+            r#"mount --bind d m && exec "$1" convert --force d/a m/a"#,
+            &inner,
+        ),
+    ] {
+        let output = namespace(script, &scratch.0).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{script}");
+        assert!(text(&output.stderr).contains("same file"), "{script}");
+        assert_eq!(fs::read(input).unwrap(), original, "{script}");
+    }
+}
