@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `pcapkit convert` without `--force` writes a new output under a temporary name and hard links it into place, so that
+  a killed process leaves no partial output. On a file system without hard links it is written directly, as before. A
+  killed process can leave a `.pcapkit-*.tmp` file.
+- `pcapkit convert` syncs a regular output file before putting it in place, and fails when that fails.
+- `pcapkit convert --force` onto an existing file, on Windows, fails while another program holds the input open with the
+  right to delete or rename it, because it cannot then tell whether the output is the input.
+
+### Fixed
+
+- `pcapkit convert --force` no longer replaces its own input when the two are named differently: through a share such
+  as `\\localhost\C$` on Windows, or through a bind mount on Unix. Two hard links are still two files.
+- `pcapkit convert --force` to `/dev/stdout` or `/dev/stderr` writes into the stream: a redirection target is no longer
+  replaced, losing what it held, and the summary no longer follows the capture in the same stream.
+- `pcapkit convert` can write to a Windows named pipe, which failed with "All pipe instances are busy".
+
 ## 0.3.0 (2026-12-25)
 
 ### Added

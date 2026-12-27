@@ -1,15 +1,17 @@
 //! `pcapkit`: inspect, list and convert pcap and pcapng capture files.
 
 mod args;
+mod identity;
 mod report;
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use args::Command;
+use pcapkit::flow::Converted;
 
 /// The largest input file read, 1 GiB. The whole file is held in memory.
 const MAX_INPUT_LEN: u64 = 1 << 30;
@@ -129,33 +131,63 @@ fn initial_capacity(len: u64, limit: u64) -> usize {
 }
 
 fn convert(input: &Path, output: &Path, force: bool, out: &mut impl Write) -> Result<(), Failure> {
-    if same_file(input, output) {
-        return Err(Failure::Run(format!(
+    let same = || {
+        Failure::Run(format!(
             "{}: input and output are the same file",
             output.display()
-        )));
-    }
-    // Said here, in words, because the operating systems word this failure differently or not at all.
-    if output.is_dir() {
-        return Err(Failure::Run(format!(
-            "{}: is a directory",
-            output.display()
-        )));
+        ))
+    };
+    let failed = |error: io::Error| Failure::Run(format!("{}: {error}", output.display()));
+    let mut stream = None;
+    if !identity::is_pipe(output) && !identity::is_pipe(input) {
+        if same_path(input, output)
+            || identity::replaces_input(input, output, force).map_err(failed)?
+        {
+            return Err(same());
+        }
+        // Said here, in words, because the operating systems word this failure differently or not at all.
+        if output.is_dir() {
+            return Err(Failure::Run(format!(
+                "{}: is a directory",
+                output.display()
+            )));
+        }
+        if force {
+            stream = identity::standard_stream(output);
+        }
+        if stream.as_ref().is_some_and(|s| s.writes_into(input)) {
+            return Err(same());
+        }
     }
     let bytes = load(input)?;
     // The whole result is made before the output is touched, so a bad input leaves no file behind.
     let converted = pcapkit::flow::convert(&bytes)
         .map_err(|error| Failure::Run(format!("{}: {error}", input.display())))?;
-    write_output(output, force, |file| file.write_all(&converted.bytes)).map_err(|error| {
+    let write = |file: &mut File| file.write_all(&converted.bytes);
+    match &mut stream {
+        Some(stream) => write_in_place(&mut stream.file, write, &DISK),
+        None => write_output(output, force, write),
+    }
+    .map_err(|error| {
         if !force && error.kind() == io::ErrorKind::AlreadyExists {
             Failure::Run(format!(
                 "{}: already exists (use --force to replace it)",
                 output.display()
             ))
         } else {
-            Failure::Run(format!("{}: {error}", output.display()))
+            failed(error)
         }
     })?;
+    // Nothing is said where the capture itself went.
+    match &stream {
+        Some(s) if s.is_stdout && s.is_stderr => Ok(()),
+        Some(s) if s.is_stdout => say(&converted, output, &mut io::stderr()),
+        _ => say(&converted, output, out),
+    }
+}
+
+/// What was converted and what the output format could not hold.
+fn say(converted: &Converted, output: &Path, out: &mut impl Write) -> Result<(), Failure> {
     writeln!(
         out,
         "wrote {} packets as {} to {}",
@@ -163,8 +195,37 @@ fn convert(input: &Path, output: &Path, force: bool, out: &mut impl Write) -> Re
         converted.format,
         output.display()
     )?;
-    report::losses(converted.losses, out)?;
-    Ok(())
+    report::losses(converted.losses, out)
+}
+
+/// The calls on the file system that a test makes fail.
+struct Disk {
+    sync: fn(&File) -> io::Result<()>,
+    link: fn(&Path, &Path) -> io::Result<()>,
+}
+
+const DISK: Disk = Disk {
+    sync: File::sync_all,
+    link: |from, to| fs::hard_link(from, to),
+};
+
+/// Writes into an open file or device. A regular file is then synced, because an error of a delayed write is reported
+/// by that and is lost by closing the file. A device or a pipe cannot be synced.
+fn write_in_place(
+    file: &mut File,
+    write: impl Fn(&mut File) -> io::Result<()>,
+    disk: &Disk,
+) -> io::Result<()> {
+    write(file)?;
+    // NUL on Windows does not even say what it is.
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    match (disk.sync)(file) {
+        // A file system that cannot sync has nothing to report.
+        Err(error) if error.kind() != io::ErrorKind::Unsupported => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Creates `path`, or replaces it when `force` is set, with what `write` puts into the file. When `write` fails,
@@ -172,12 +233,23 @@ fn convert(input: &Path, output: &Path, force: bool, out: &mut impl Write) -> Re
 fn write_output(
     path: &Path,
     force: bool,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
+    write: impl Fn(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut create = OpenOptions::new();
-    create.write(true).create_new(true);
+    write_output_on(path, force, write, &DISK)
+}
+
+fn write_output_on(
+    path: &Path,
+    force: bool,
+    write: impl Fn(&mut File) -> io::Result<()>,
+    disk: &Disk,
+) -> io::Result<()> {
+    // Writing into a pipe destroys nothing, and it can only be opened, and only once.
+    if identity::is_pipe(path) {
+        return write(&mut OpenOptions::new().write(true).open(path)?);
+    }
     if !force {
-        return write_new(path, &create, write);
+        return write_new(path, write, disk);
     }
     // Replace what a symbolic link points at, not the link.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -191,26 +263,13 @@ fn write_output(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    // Written beside the target and renamed over it, so that the target is never truncated. A leftover of an
-    // earlier run with the same process id is not overwritten or trusted: the next name is tried.
-    let mut attempt = 0u32;
-    let (mut file, temporary) = loop {
-        // Not made from the target's name, which may already be as long as a name can be.
-        let temporary =
-            target.with_file_name(format!(".pcapkit-{}.{attempt}.tmp", std::process::id()));
-        match create.open(&temporary) {
-            Ok(file) => break (file, temporary),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
-                attempt += 1;
-            }
-            Err(error) => return Err(error),
-        }
-    };
+    // Written beside the target and renamed over it, so that the target is never truncated.
+    let (mut file, temporary) = create_temporary(&target)?;
     let written = match &old {
         Some(old) => file.set_permissions(old.permissions()),
         None => Ok(()),
     }
-    .and_then(|()| write(&mut file));
+    .and_then(|()| write_in_place(&mut file, write, disk));
     drop(file);
     if let Err(error) = written {
         // The write error is the one to report.
@@ -223,14 +282,52 @@ fn write_output(
     })
 }
 
-/// Creates a file that must not exist yet and removes it again if `write` fails.
+/// Creates a new empty file in the directory of `target`. A leftover of an earlier run with the same process id is
+/// not overwritten or trusted: the next name is tried.
+fn create_temporary(target: &Path) -> io::Result<(File, PathBuf)> {
+    let mut attempt = 0u32;
+    loop {
+        // Not made from the target's name, which may already be as long as a name can be.
+        let temporary =
+            target.with_file_name(format!(".pcapkit-{}.{attempt}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => return Ok((file, temporary)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Creates a file that must not exist yet. It is written beside `path` and then hard linked to it, which never
+/// replaces a file, so that a process that is killed leaves no part of a file at `path`. Where that cannot be done,
+/// as on a file system without hard links, `path` is written directly and removed again if `write` fails.
 fn write_new(
     path: &Path,
-    create: &OpenOptions,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
+    write: impl Fn(&mut File) -> io::Result<()>,
+    disk: &Disk,
 ) -> io::Result<()> {
-    let mut file = create.open(path)?;
-    let written = write(&mut file);
+    // An existing path, also a device, is left to the direct way below.
+    if fs::symlink_metadata(path).is_err() {
+        if let Ok((mut file, temporary)) = create_temporary(path) {
+            let written = write_in_place(&mut file, &write, disk);
+            drop(file);
+            let linked = written.map(|()| (disk.link)(&temporary, path));
+            // Linked or not, this name is no longer wanted.
+            let _ = fs::remove_file(&temporary);
+            if linked?.is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    // Fails if the path exists, also if it has appeared since it was looked for.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let written = write_in_place(&mut file, &write, disk);
     drop(file);
     written.inspect_err(|_| {
         // The write error is the one to report.
@@ -238,9 +335,8 @@ fn write_new(
     })
 }
 
-/// Whether both paths lead to one existing file. Two hard links are two files here; replacing one of them leaves
-/// the other as it was.
-fn same_file(a: &Path, b: &Path) -> bool {
+/// Whether both paths lead to one existing file by their canonical form, which follows symbolic links.
+fn same_path(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -248,7 +344,82 @@ fn same_file(a: &Path, b: &Path) -> bool {
 mod tests {
     use std::io::{self, Write};
 
-    use super::{initial_capacity, read_capped, write_output};
+    use super::{DISK, Disk, initial_capacity, read_capped, write_output, write_output_on};
+
+    /// A fresh directory for one test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!("pcapkit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn entries(directory: &std::path::Path) -> usize {
+        std::fs::read_dir(directory).unwrap().count()
+    }
+
+    /// A process killed while it writes leaves what is there while it writes.
+    #[test]
+    fn a_new_output_appears_only_when_it_is_whole() {
+        let directory = scratch("whole");
+        let output = directory.join("out");
+        write_output(&output, false, |file| {
+            file.write_all(b"half")?;
+            assert!(!output.exists(), "a partial output can be seen");
+            file.write_all(b" and half")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"half and half");
+        assert_eq!(entries(&directory), 1, "a temporary was left");
+        // An output that has appeared meanwhile is not replaced.
+        let late = directory.join("late");
+        let error = write_output(&late, false, |file| {
+            if !late.exists() {
+                std::fs::write(&late, b"another's")?;
+            }
+            file.write_all(b"ours")
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&late).unwrap(), b"another's");
+        assert_eq!(entries(&directory), 2);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn without_hard_links_a_new_output_is_written_directly() {
+        let directory = scratch("nolink");
+        let output = directory.join("out");
+        let disk = Disk {
+            link: |_, _| Err(io::Error::from(io::ErrorKind::Unsupported)),
+            ..DISK
+        };
+        write_output_on(&output, false, |file| file.write_all(b"new"), &disk).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"new");
+        assert_eq!(entries(&directory), 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_failed_sync_is_reported_and_replaces_nothing() {
+        let directory = scratch("sync");
+        let output = directory.join("out");
+        let disk = Disk {
+            sync: |_| Err(io::Error::other("delayed write failed")),
+            ..DISK
+        };
+        for force in [false, true] {
+            let error =
+                write_output_on(&output, force, |file| file.write_all(b"new"), &disk).unwrap_err();
+            assert_eq!(error.to_string(), "delayed write failed");
+            assert_eq!(entries(&directory), 0, "force {force}");
+        }
+        std::fs::write(&output, b"precious").unwrap();
+        assert!(write_output_on(&output, true, |file| file.write_all(b"new"), &disk).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"precious");
+        assert_eq!(entries(&directory), 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn the_reservation_follows_the_file_length_up_to_the_cap() {
