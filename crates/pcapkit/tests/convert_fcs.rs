@@ -179,6 +179,30 @@ fn what_one_header_cannot_say_is_still_reported() {
 }
 
 #[test]
+fn each_interface_with_packets_carries_its_length_once_per_section() {
+    let one = || idb(E, 1, 100, &if_fcslen(32));
+    let packet = |interface| epb(E, interface, 1, b"abcdef", &[]);
+    // Ids start again in the second section, so its interfaces 0 and 1 are not those of the first.
+    let file = [
+        [shb(E), one(), one(), packet(0), packet(0)].concat(),
+        [shb(E), one(), one(), packet(1), packet(0), packet(1)].concat(),
+    ]
+    .concat();
+    let got = flow::convert(&file).unwrap();
+    assert_eq!(header_of(&got.bytes).fcs_len_words(), Some(2));
+    // Three interfaces had packets; the option of the fourth is the one lost.
+    assert_eq!(
+        got.losses,
+        Losses {
+            options: 1,
+            interfaces_merged: true,
+            interfaces_dropped: 1,
+            ..Losses::default()
+        }
+    );
+}
+
+#[test]
 fn a_header_states_up_to_fifteen_words_and_keeps_its_link_type() {
     let plain = Header::new(ByteOrder::Big, Resolution::Nanos, 100, linktype::ETHERNET).unwrap();
     assert_eq!(plain.with_fcs_len_words(16), None);

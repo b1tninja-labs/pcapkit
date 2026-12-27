@@ -863,7 +863,8 @@ fn to_pcapng(input: &[u8]) -> Result<Converted, ConvertError> {
     })
 }
 
-/// What one pass over a pcapng file finds out before a pcap header can be written.
+/// What one pass over a pcapng file finds out before a pcap header can be written. Nothing here grows with the file:
+/// what is known per interface is kept for the current section only, and only totals outlive it.
 #[derive(Default)]
 struct Survey {
     byte_order: Option<pcapng::Endian>,
@@ -875,18 +876,17 @@ struct Survey {
     snaplen: u32,
     unlimited: bool,
     nanoseconds: bool,
-    used: BTreeSet<(u64, u32)>,
+    /// Interfaces with packets, over all sections.
+    used: u64,
     /// Interfaces described, over all sections.
     described: u64,
-    /// What each interface's `if_fcslen` states, by (section, id), when it can be read.
-    interface_fcs: BTreeMap<(u64, u32), usize>,
     /// The frame check sequence state of the first interface described.
     first_fcs: Option<Fcs>,
     /// The states the packets are in.
     fcs_states: BTreeSet<Fcs>,
-    /// How many packets whose `epb_flags` word says nothing else state each length. One entry per distinct length,
-    /// not per packet.
-    fcs_only_flags: BTreeMap<usize, u64>,
+    /// How many options state each length and are carried if the pcap header states it: the `if_fcslen` of an
+    /// interface with packets, and an `epb_flags` word that says nothing else. One entry per distinct length.
+    fcs_options: BTreeMap<usize, u64>,
     losses: Losses,
 }
 
@@ -918,20 +918,13 @@ impl Survey {
         match only {
             Fcs::Unstated => None,
             Fcs::Octets(octets) if octets % 2 == 0 && octets / 2 <= 15 => {
-                let carried = self
-                    .used
-                    .iter()
-                    .filter(|key| self.interface_fcs.get(key) == Some(&octets))
-                    .count()
-                    + usize::try_from(self.fcs_only_flags.get(&octets).copied().unwrap_or(0))
-                        .unwrap_or(usize::MAX);
                 // With no packet, the first interface is the one that was used.
-                let carried = if self.used.is_empty() && self.first_fcs == Some(only) {
+                let carried = if self.used == 0 && self.first_fcs == Some(only) {
                     1
                 } else {
-                    carried
+                    self.fcs_options.get(&octets).copied().unwrap_or(0)
                 };
-                self.losses.options = self.losses.options.saturating_sub(carried as u64);
+                self.losses.options = self.losses.options.saturating_sub(carried);
                 u8::try_from(octets / 2).ok()
             }
             Fcs::Octets(_) | Fcs::Unusable => {
@@ -944,7 +937,8 @@ impl Survey {
 
 fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
     let mut found = Survey::default();
-    let mut sections = 0u64;
+    // The interfaces of the current section, by id, which the reader caps: snapshot length, resolution, what is
+    // said of the frame check sequence, and whether a packet has used it.
     let mut interfaces = Vec::new();
     for block in pcapng::Reader::new(input) {
         let block = block?;
@@ -956,7 +950,6 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                         minor: header.minor,
                     });
                 }
-                sections += 1;
                 interfaces.clear();
                 found.byte_order.get_or_insert(header.endian);
                 found.losses.options += header.options.iter().count() as u64;
@@ -986,11 +979,7 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                     (Some(_), None) => Fcs::Unusable,
                 };
                 found.first_fcs.get_or_insert(state);
-                if let Some(octets) = usable {
-                    let id = u32::try_from(interfaces.len()).unwrap_or(u32::MAX);
-                    found.interface_fcs.insert((sections, id), octets);
-                }
-                interfaces.push((interface.snaplen, interface.resolution, state));
+                interfaces.push((interface.snaplen, interface.resolution, state, false));
             }
             pcapng::Block::EnhancedPacket(packet)
             | pcapng::Block::ObsoletePacket(pcapng::ObsoletePacket { packet, .. }) => {
@@ -1003,24 +992,30 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
                     return Err(ConvertError::MixedLinkTypes(link_type, packet.link_type));
                 }
                 found.losses.options += packet.options.iter().count() as u64;
-                found.used.insert((sections, packet.interface));
                 // The reader has checked that the interface exists.
                 let described = usize::try_from(packet.interface)
                     .ok()
-                    .and_then(|id| interfaces.get(id));
-                let interface_state = described.map_or(Fcs::Unstated, |&(_, _, state)| state);
+                    .and_then(|id| interfaces.get_mut(id));
+                let mut interface_state = Fcs::Unstated;
+                if let Some((snaplen, resolution, state, used)) = described {
+                    interface_state = *state;
+                    if !std::mem::replace(used, true) {
+                        found.used += 1;
+                        if let Fcs::Octets(octets) = *state {
+                            *found.fcs_options.entry(octets).or_insert(0) += 1;
+                        }
+                    }
+                    found.snaplen = found.snaplen.max(*snaplen);
+                    found.unlimited |= *snaplen == 0;
+                    let units = resolution.units_per_second().unwrap_or(1);
+                    found.nanoseconds |= units > 1_000_000;
+                    found.losses.timestamps_rounded |= 1_000_000_000 % units != 0;
+                }
                 found
                     .fcs_states
                     .insert(packet.fcs_len().map_or(interface_state, Fcs::Octets));
                 if let (Some(octets), true) = (packet.fcs_len(), packet.flags_are_only_fcs()) {
-                    *found.fcs_only_flags.entry(octets).or_insert(0) += 1;
-                }
-                if let Some(&(snaplen, resolution, _)) = described {
-                    found.snaplen = found.snaplen.max(snaplen);
-                    found.unlimited |= snaplen == 0;
-                    let units = resolution.units_per_second().unwrap_or(1);
-                    found.nanoseconds |= units > 1_000_000;
-                    found.losses.timestamps_rounded |= 1_000_000_000 % units != 0;
+                    *found.fcs_options.entry(octets).or_insert(0) += 1;
                 }
                 found.nanoseconds |= packet.timestamp.nanos % 1_000 != 0;
             }
@@ -1031,9 +1026,9 @@ fn survey(input: &[u8]) -> Result<Survey, ConvertError> {
             pcapng::Block::Unknown { .. } => found.losses.blocks += 1,
         }
     }
-    found.losses.interfaces_merged = found.used.len() > 1;
+    found.losses.interfaces_merged = found.used > 1;
     // With no packets, one interface is still represented: the one the header is made from.
-    let represented = (found.used.len() as u64).max(u64::from(found.first_interface.is_some()));
+    let represented = found.used.max(u64::from(found.first_interface.is_some()));
     found.losses.interfaces_dropped = found.described - represented;
     Ok(found)
 }
@@ -1057,7 +1052,7 @@ fn to_pcap(input: &[u8]) -> Result<Converted, ConvertError> {
         _ => pcap::ByteOrder::Little,
     };
     // With no packet, the first interface says the resolution, as it says the link type and snapshot length.
-    let resolution = if found.nanoseconds || (found.used.is_empty() && found.first_nanoseconds) {
+    let resolution = if found.nanoseconds || (found.used == 0 && found.first_nanoseconds) {
         pcap::Resolution::Nanos
     } else {
         pcap::Resolution::Micros
