@@ -8,7 +8,13 @@
 //! readers must agree with the whole-input readers, and a conversion that succeeds must hold the packets of its
 //! input. The fixtures are shared out among threads, each with its own seed, so a run is the same every time.
 //!
+//! The paths of release 0.3.0 (untimed pcapng packets, tick round trips, ports of cut headers, an IPv4 Total Length of
+//! zero, authentication headers) have seeds of their own, invariants in `fuzz_support`, and a count that fails when
+//! the mutants no longer reach them.
+//!
 //! There is no `cargo fuzz` target set: it needs a third-party crate, which this project does not take.
+
+mod fuzz_support;
 
 use std::fmt::Write as _;
 
@@ -18,8 +24,10 @@ use pcapkit::link::{self, MacAddr};
 use pcapkit::net::overlap::{MAX_TRACKED_DATAGRAMS, OverlapTracker, Scope};
 use pcapkit::net::{self, Flags, IpVersion, Network, Transport};
 use pcapkit::pcap;
-use pcapkit::pcapng;
+use pcapkit::pcapng::{self, Resolution};
 use pcapkit::{LinkType, Timestamp};
+
+use fuzz_support::{Tally, check_layered, check_packet, check_ticks, check_time, check_untimed};
 
 const SEED: u64 = 0x7063_6170_6B69_7421;
 /// Random mutants per fixture, after the exhaustive pass.
@@ -113,6 +121,148 @@ fn frames() -> Vec<Vec<u8>> {
             &[0xAA, 0xAA, 3, 0, 0, 0, 8, 0, 1, 2, 3, 4, 5, 6],
         ),
     ]
+}
+
+/// An authentication header of 16 octets naming `next`.
+fn ah(next: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![
+        next, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0xAB, 0xAB, 0xAB, 0xAB,
+    ];
+    out.extend_from_slice(payload);
+    out
+}
+
+/// UDP and TCP behind authentication headers, and packets with an IPv4 Total Length of zero.
+fn path_frames() -> Vec<Vec<u8>> {
+    let zero = |mut packet: Vec<u8>| {
+        packet[2..4].fill(0);
+        packet
+    };
+    let options = [&[6, 0, 1, 4, 0, 0, 0, 0][..], &tcp()].concat();
+    let hop = [&[51, 0, 1, 4, 0, 0, 0, 0][..], &ah(17, &udp())].concat();
+    vec![
+        ethernet(&[], 0x0800, &ipv4(51, 0, &[], &ah(17, &udp()))),
+        ethernet(
+            &[0x8100],
+            0x0800,
+            &ipv4(51, 0, &[], &ah(51, &ah(6, &tcp()))),
+        ),
+        ethernet(&[], 0x86DD, &ipv6(51, &ah(60, &options))),
+        ethernet(&[], 0x86DD, &ipv6(0, &hop)),
+        ethernet(&[], 0x0800, &zero(ipv4(6, 0x4000, &[], &tcp()))),
+        ethernet(&[], 0x0800, &zero(ipv4(51, 0, &[], &ah(17, &udp())))),
+    ]
+}
+
+/// Where the UDP or TCP header of a seed frame starts.
+fn transport_at(frame: &[u8]) -> usize {
+    let view = decode::layers(Captured::new(LinkType(1), frame));
+    let raw = match view.transport().unwrap() {
+        Transport::Udp(u) => u.raw,
+        Transport::Tcp(t) => t.raw,
+    };
+    raw.as_ptr() as usize - frame.as_ptr() as usize
+}
+
+/// Every seed frame with a UDP or TCP header, cut four to six octets into it, as a snapshot length would.
+fn cut_frames() -> Vec<(Vec<u8>, u32)> {
+    let mut whole = path_frames();
+    whole.extend(frames().into_iter().take(4));
+    whole
+        .into_iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            let keep = transport_at(&frame) + 4 + index % 3;
+            let len = u32::try_from(frame.len()).unwrap();
+            (frame[..keep].to_vec(), len)
+        })
+        .collect()
+}
+
+fn pcap_of(records: &[(Vec<u8>, u32)]) -> Vec<u8> {
+    let header = pcap::Header::new(
+        pcap::ByteOrder::Little,
+        pcap::Resolution::Micros,
+        65_535,
+        pcap::linktype::ETHERNET,
+    )
+    .unwrap();
+    let mut writer = pcap::Writer::new(Vec::new(), header).unwrap();
+    for (data, original_len) in records {
+        writer
+            .write_record(Timestamp::new(1, 0).unwrap(), *original_len, data)
+            .unwrap();
+    }
+    writer.into_inner()
+}
+
+/// An interface two seconds behind the epoch, so that the first Enhanced Packet Block and the obsolete Packet Block
+/// have no time and the second Enhanced Packet Block has one; then a timed packet of a 2^-20 interface.
+fn untimed_fixture(endian: pcapng::Endian) -> Vec<u8> {
+    let writer = pcapng::Writer::new(Vec::new(), endian, &[]).unwrap();
+    let mut file = writer.into_inner();
+    let word = |value| endian.u32_bytes(value);
+    // Interface Description Blocks: link type 1, no snapshot limit, then the options.
+    let link_type = match endian {
+        pcapng::Endian::Little => [1, 0, 0, 0],
+        pcapng::Endian::Big => [0, 1, 0, 0],
+    };
+    let option = |code: u16, value: &[u8]| {
+        let half = |v: u16| match endian {
+            pcapng::Endian::Little => v.to_le_bytes(),
+            pcapng::Endian::Big => v.to_be_bytes(),
+        };
+        let mut out = [half(code), half(u16::try_from(value.len()).unwrap())].concat();
+        out.extend_from_slice(value);
+        out.resize(out.len().next_multiple_of(4), 0);
+        out
+    };
+    let behind = endian.u64_bytes(u64::from_ne_bytes((-2i64).to_ne_bytes()));
+    for options in [
+        option(pcapng::OPT_IF_TSOFFSET, &behind),
+        option(pcapng::OPT_IF_TSRESOL, &[0x94]),
+    ] {
+        let body = [&link_type[..], &word(0), &options].concat();
+        file.extend(block(endian, pcapng::BLOCK_INTERFACE_DESCRIPTION, &body));
+    }
+    let frame = &path_frames()[0];
+    let len = u32::try_from(frame.len()).unwrap();
+    let packet = |kind: u32, id: [u8; 4], ticks: u32| {
+        let mut body = [&id[..], &word(0), &word(ticks), &word(len), &word(len)].concat();
+        body.extend_from_slice(frame);
+        body.resize(body.len().next_multiple_of(4), 0);
+        block(endian, kind, &body)
+    };
+    let enhanced = pcapng::BLOCK_ENHANCED_PACKET;
+    file.extend(packet(enhanced, word(0), 1_000_000));
+    file.extend(packet(enhanced, word(0), 5_000_001));
+    // An interface id of 0 and a drop count of 0 read the same in either order.
+    file.extend(packet(pcapng::BLOCK_OBSOLETE_PACKET, word(0), 7));
+    file.extend(packet(enhanced, word(1), 3_000_001));
+    file
+}
+
+/// The seeds of the 0.3.0 paths, in files. They are apart from [`fixtures`] because not all read strictly.
+fn path_fixtures() -> Vec<Vec<u8>> {
+    let whole: Vec<_> = path_frames()
+        .into_iter()
+        .map(|f| {
+            let len = u32::try_from(f.len()).unwrap();
+            (f, len)
+        })
+        .collect();
+    vec![
+        pcap_of(&whole),
+        pcap_of(&cut_frames()),
+        untimed_fixture(pcapng::Endian::Little),
+        untimed_fixture(pcapng::Endian::Big),
+    ]
+}
+
+fn all_fixtures() -> Vec<Vec<u8>> {
+    let mut all = fixtures();
+    all.extend(path_fixtures());
+    all
 }
 
 /// Fragments that overlap, complete a datagram and reuse its identification, in both IP versions.
@@ -361,14 +511,16 @@ fn pcapng_agreement(input: &[u8], strict: bool, random: &mut Prng) {
 
 /// What one thread carries from mutant to mutant. The tracker lives as long as the thread, so that the identifications
 /// of many mutants meet in it. Its caps have their own tests in `tests/limits.rs`.
-struct Run {
+struct Run<'t> {
+    tally: &'t Tally,
     random: Prng,
     tracker: OverlapTracker,
 }
 
-impl Run {
-    fn new(seed: u64) -> Self {
+impl<'t> Run<'t> {
+    fn new(seed: u64, tally: &'t Tally) -> Self {
         Self {
+            tally,
             random: Prng(seed),
             tracker: OverlapTracker::new(),
         }
@@ -391,12 +543,16 @@ impl Run {
         assert!(held <= captured.data.len(), "more than was captured");
         let _ = view.vlans();
         let _ = view.transport();
+        if let (Some(ip), Some(link::Link::Ethernet(frame))) = (view.ip, view.link) {
+            let fcs = view.fcs.map_or(0, <[u8]>::len);
+            check_layered(&ip, &frame.data[..frame.data.len() - fcs], self.tally);
+        }
         self.observe(view.network());
     }
 }
 
 /// The layered view of every packet the lenient readers give, told what the file says about it.
-fn layered(input: &[u8], run: &mut Run) {
+fn layered(input: &[u8], run: &mut Run<'_>) {
     if let Ok(reader) = pcap::Reader::with_options(input, pcap::Options::lenient()) {
         let header = *reader.header();
         for record in reader.flatten() {
@@ -404,7 +560,28 @@ fn layered(input: &[u8], run: &mut Run) {
         }
     }
     let mut interfaces = Vec::new();
+    let mut untimed = 0;
     for block in pcapng::Reader::lenient(input).flatten() {
+        if let Some(packet) = block.timestamped() {
+            let interface: &pcapng::InterfaceDescription<'_> =
+                &interfaces[usize::try_from(packet.interface).unwrap()];
+            check_ticks(
+                interface.resolution,
+                interface.timestamp_offset,
+                packet.ticks,
+                packet.timestamp,
+            );
+            fuzz_support::hit(&run.tally.ticks);
+        }
+        if let pcapng::Block::UntimedPacket(packet) = block {
+            let interface = &interfaces[usize::try_from(packet.interface).unwrap()];
+            let time = interface
+                .resolution
+                .timestamp(packet.ticks, interface.timestamp_offset);
+            assert_eq!(time, None, "untimed, with a time that can be held");
+            untimed += 1;
+            fuzz_support::hit(&run.tally.untimed);
+        }
         match block {
             pcapng::Block::SectionHeader(_) => interfaces.clear(),
             pcapng::Block::InterfaceDescription(interface) => interfaces.push(interface),
@@ -420,6 +597,7 @@ fn layered(input: &[u8], run: &mut Run) {
             }
         }
     }
+    check_untimed(input, untimed);
 }
 
 /// Calls everything a decoded packet offers.
@@ -485,7 +663,7 @@ fn conversion(input: &[u8]) {
     assert_eq!(after, before, "conversion changed the packets");
 }
 
-fn exercise(input: &[u8], run: &mut Run) {
+fn exercise(input: &[u8], run: &mut Run<'_>) {
     // A record or packet block takes at least twelve octets, so this many prove progress.
     let most = input.len() / 12 + 1;
     for packets in [flow::packets(input), flow::packets_lenient(input)] {
@@ -496,6 +674,7 @@ fn exercise(input: &[u8], run: &mut Run) {
             assert!(count <= most, "a runaway flow iterator");
             let Ok(packet) = packet else { continue };
             inspect(&packet);
+            check_packet(&packet, run.tally);
             decoders(packet.data);
             // Start a decoder somewhere it was not meant to start.
             let at = run.random.below(packet.data.len() + 1);
@@ -592,13 +771,19 @@ fn every_mutant_at(seed: &[u8], at: usize, mut mutant: impl FnMut(&[u8])) {
 }
 
 /// Runs `work` for every seed input on its own thread, with a [`Run`] seeded from its position.
-fn for_each_seed(inputs: &[Vec<u8>], seed: u64, work: impl Fn(&[u8], &mut Run) + Sync) {
+fn for_each_seed(
+    inputs: &[Vec<u8>],
+    seed: u64,
+    work: impl Fn(&[u8], &mut Run<'_>) + Sync,
+) -> Tally {
+    let tally = Tally::default();
     std::thread::scope(|scope| {
         for (index, input) in (0u64..).zip(inputs) {
-            let work = &work;
-            scope.spawn(move || work(input, &mut Run::new(seed ^ index)));
+            let (work, tally) = (&work, &tally);
+            scope.spawn(move || work(input, &mut Run::new(seed ^ index, tally)));
         }
     });
+    tally
 }
 
 fn mutate(seed: &[u8], other: &[u8], random: &mut Prng) -> Vec<u8> {
@@ -657,25 +842,114 @@ fn the_fragment_fixtures_reach_the_overlap_tracker() {
     }
 }
 
+fn ports_of(data: &[u8], original_len: u32) -> Option<(u16, u16)> {
+    let mut captured = Captured::new(LinkType(1), data);
+    captured.original_len = original_len;
+    decode::layers(captured).ip.and_then(|ip| ip.ports())
+}
+
+/// A frame cut at `at` never shows other ports than the whole frame does.
+fn cut_keeps_ports(frame: &[u8], at: usize) {
+    let len = u32::try_from(frame.len()).unwrap();
+    if let (Some(cut), Some(whole)) = (ports_of(&frame[..at], len), ports_of(frame, len)) {
+        assert_eq!(cut, whole, "cut at {at}");
+    }
+}
+
+/// The seeds reach what they are there for, before any mutation.
+#[test]
+fn the_path_seeds_are_what_they_say() {
+    for (index, frame) in path_frames().iter().enumerate() {
+        let len = u32::try_from(frame.len()).unwrap();
+        let whole = ports_of(frame, len);
+        assert!(whole.is_some(), "frame {index}");
+        let start = transport_at(frame);
+        for at in 0..=frame.len() {
+            let expected = (at >= start + 4).then(|| whole.unwrap());
+            assert_eq!(
+                ports_of(&frame[..at], len),
+                expected,
+                "frame {index} at {at}"
+            );
+        }
+    }
+    let [whole, cut, little, big] = <[_; 4]>::try_from(path_fixtures()).unwrap();
+    for (file, expected) in [(whole, 6), (cut, 10)] {
+        let with_ports = flow::packets(&file)
+            .unwrap()
+            .filter(|p| p.as_ref().unwrap().source.unwrap().port.is_some())
+            .count();
+        assert_eq!(with_ports, expected);
+    }
+    for file in [little, big] {
+        let times: Vec<_> = flow::packets_lenient(&file)
+            .unwrap()
+            .map(|p| p.unwrap().time.map(|t| t.secs))
+            .collect();
+        assert_eq!(times, [None, Some(3), None, Some(2)]);
+    }
+}
+
+/// Every `if_tsresol` octet, with offsets and counts at the edges and at random.
+#[test]
+fn resolution_ticks_round_trip() {
+    let mut random = Prng(SEED);
+    let mut read = 0u32;
+    for resolution in (0..=u8::MAX).map(Resolution) {
+        for round in 0..2_000 {
+            let edge = u64::from(VALUES[round % VALUES.len()]);
+            let ticks = match round % 4 {
+                0 => edge,
+                1 => u64::MAX - edge,
+                _ => random.next() >> random.below(64),
+            };
+            let offset = match random.below(4) {
+                0 => 0,
+                1 => i64::from(random.next().to_le_bytes()[0]) - 128,
+                2 => i64::MAX - i64::from(random.next().to_le_bytes()[0]),
+                _ => i64::from_ne_bytes(random.next().to_ne_bytes()) >> random.below(64),
+            };
+            if let Some(time) = resolution.timestamp(ticks, offset) {
+                check_ticks(resolution, offset, ticks, time);
+                read += 1;
+                // The neighbours of a reading, where rounding goes wrong.
+                for nanos in [time.nanos.wrapping_sub(1), time.nanos + 1] {
+                    if let Some(near) = Timestamp::new(time.secs, nanos) {
+                        check_time(resolution, offset, near);
+                    }
+                }
+            }
+            let nanos = u32::try_from(random.below(1_000_000_000)).unwrap();
+            let secs = random.next() >> random.below(64);
+            check_time(resolution, offset, Timestamp::new(secs, nanos).unwrap());
+        }
+    }
+    assert!(read >= 50_000, "{read}");
+}
+
 #[test]
 fn every_offset_mutated() {
-    for_each_seed(&fixtures(), SEED, |fixture, run| {
+    let tally = for_each_seed(&all_fixtures(), SEED, |fixture, run| {
+        exercise(fixture, run);
         for at in 0..fixture.len() {
             every_mutant_at(fixture, at, |mutant| exercise(mutant, run));
         }
     });
+    tally.assert_reached(100, true);
 }
 
 #[test]
 fn every_offset_of_every_frame_mutated() {
     let mut frames = frames();
     frames.extend(fragment_frames());
-    for_each_seed(&frames, SEED.rotate_left(32), |frame, run| {
+    frames.extend(path_frames());
+    let tally = for_each_seed(&frames, SEED.rotate_left(32), |frame, run| {
         for at in 0..frame.len() {
             every_mutant_at(frame, at, |mutant| {
                 decoders(mutant);
                 let mut captured = Captured::new(LinkType(1), mutant);
                 run.layers(captured);
+                cut_keeps_ports(mutant, run.random.below(mutant.len() + 1));
                 // The same octets under claims that may be wrong.
                 captured.original_len = VALUES[run.random.below(VALUES.len())];
                 captured.fcs_len = VALUES[run.random.below(VALUES.len())] as usize;
@@ -685,16 +959,18 @@ fn every_offset_of_every_frame_mutated() {
             });
         }
     });
+    tally.assert_reached(100, false);
 }
 
 #[test]
 fn random_mutants() {
-    let all = fixtures();
-    for_each_seed(&all, !SEED, |fixture, run| {
+    let all = all_fixtures();
+    let tally = for_each_seed(&all, !SEED, |fixture, run| {
         for _ in 0..RANDOM_ROUNDS {
             let other = &all[run.random.below(all.len())];
             let mutant = mutate(fixture, other, &mut run.random);
             exercise(&mutant, run);
         }
     });
+    tally.assert_reached(5, true);
 }

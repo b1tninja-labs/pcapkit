@@ -54,6 +54,8 @@ impl Layered<'_> {
     /// four octets if those were captured. In that case `transport` is `None`, [`Layered::error`] says the header is
     /// truncated and [`Layered::flags`] holds [`Flags::TRUNCATED`] or [`Flags::BAD_LENGTH`]. An IP length that itself
     /// ends inside the header gives no ports.
+    /// With an IPv4 Total Length of zero only [`Flags::TRUNCATED`] counts as a cut, which a caller of [`decode()`] has to
+    /// set itself: that function does not know the frame's original length.
     #[must_use]
     pub fn ports(&self) -> Option<(u16, u16)> {
         match self.transport {
@@ -61,7 +63,9 @@ impl Layered<'_> {
             Some(Transport::Tcp(t)) => return Some((t.src_port, t.dst_port)),
             None => {}
         }
-        let cut = self.flags.contains(Flags::TRUNCATED) || self.flags.contains(Flags::BAD_LENGTH);
+        // A Total Length of zero is flagged BAD_LENGTH whatever the frame holds, so there the flag says nothing of a cut.
+        let cut = self.flags.contains(Flags::TRUNCATED)
+            || (self.flags.contains(Flags::BAD_LENGTH) && !lacks_total_length(self));
         let header_cut = matches!(
             self.error,
             Some(Error::Truncated {
