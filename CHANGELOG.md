@@ -8,6 +8,12 @@
   memory of its first pass, apart from the output, is now bounded by `limits::MAX_INTERFACES` instead of growing with
   the file (before, it was linear, up to about twice the input). The result is unchanged.
 
+### Fixed
+
+- `net::Layered::ports` (and so the flow view and `PortFilter`) no longer gives ports for a UDP or TCP header that is
+  short in a whole frame whose IPv4 Total Length is zero; with the length stated it gave none. A capture that cut such a
+  header still gives them. `net::decode` alone cannot know of the cut, and gives none.
+
 ## 0.3.0 (2026-12-25)
 
 ### Added
