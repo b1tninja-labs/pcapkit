@@ -20,7 +20,7 @@ crates.io at 0.1.1, so `cargo publish --dry-run` warns that the version exists; 
   `parser-implementations`, `command-line-utilities` are all valid crates.io values.
 - `rust-version = "1.85"` is inherited from the workspace and matches `clippy.toml`; `cargo +1.85 test` passes.
 - `unsafe_code = "forbid"` is in `[workspace.lints.rust]` and both crates opt in with `[lints] workspace = true`.
-- `pcapkit-cli` depends on `pcapkit` with both `path` and `version = "0.3.0"`.
+- `pcapkit-cli` depends on `pcapkit` with both `path` and `version = "0.3.1"`.
 - No `[package.metadata.docs.rs]` and no `publish` key. Neither is needed today: the crates have no features, and
   docs.rs builds with defaults. The comment in `release.yml` about `publish = false` describes a guard that is not
   currently set.
