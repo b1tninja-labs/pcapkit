@@ -13,6 +13,8 @@ untrusted input it is: errors and flags instead of panics, and fixed caps on any
   Other block types are passed through as raw bytes.
 - **Decode**: Ethernet II with VLAN tags, IPv4, IPv6 with extension headers, UDP, TCP headers and options, and
   checksum verification.
+- **Build**: compose Ethernet, VLAN, IPv4, IPv6, UDP and TCP frames layer by layer for tests, with lengths, type
+  numbers and checksums filled in or overridden, and write them to a capture. Nothing is sent.
 - **Flow view**: one item per packet with time, addresses, ports and payload, a port filter, and pcap/pcapng
   conversion that reports what it could not carry over.
 

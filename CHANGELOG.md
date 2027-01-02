@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `pcapkit::build`: Ethernet, VLAN, IPv4, IPv6 and its extension headers, UDP, TCP and raw payload composed layer by
+  layer into bytes, every length, type number and checksum automatic and overridable, and `pcap_file` and
+  `pcapng_file` to keep the frames. Nothing is sent.
+
 ## 0.3.1 (2026-12-27)
 
 ### Changed

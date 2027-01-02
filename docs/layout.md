@@ -18,6 +18,8 @@ directory under `crates/`.
   sequence length an interface or a packet states.
 - `limits.rs`: every cap on what a file or packet may claim, with its default and reason; the other modules re-export theirs.
 - `link.rs`: Ethernet frames and VLAN tags.
+- `build/`: frames composed layer by layer (`Builder`), with lengths, type numbers and checksums filled in unless
+  given, and built frames written as a capture file. Bytes only; nothing is sent.
 - `decode.rs`: the layered view of one captured packet, from its link layer, with the frame check sequence set apart.
 - `net/`: IPv4, IPv6 and its extension headers, UDP, TCP, checksums, the layered view from the IP header, and the fragment overlap tracker (with a private SHA-256 to recognise exact repeats).
 - `flow.rs`: one decoded packet per captured packet of either format, the port filter and format conversion.
