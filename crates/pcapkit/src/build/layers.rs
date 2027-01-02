@@ -571,18 +571,18 @@ fn push_option(area: &mut Vec<u8>, kind: u8, data: &[u8]) {
 
 /// The type field that announces `next`, or the error for a type that has to be given.
 fn ether_type(given: Option<u16>, next: Option<&Layer>, at: usize) -> Result<u16, Error> {
-    given.map_or_else(
-        || match next {
-            Some(Layer::Ipv4(_)) => Ok(ethertype::IPV4),
-            Some(Layer::Ipv6(_)) => Ok(ethertype::IPV6),
-            Some(Layer::Vlan(tag)) => Ok(match tag.kind {
-                TagKind::Customer => ethertype::C_TAG,
-                TagKind::Service => ethertype::S_TAG,
-            }),
-            _ => Err(Error::UnknownEtherType { layer: at }),
-        },
-        Ok,
-    )
+    if let Some(given) = given {
+        return Ok(given);
+    }
+    match next {
+        Some(Layer::Ipv4(_)) => Ok(ethertype::IPV4),
+        Some(Layer::Ipv6(_)) => Ok(ethertype::IPV6),
+        Some(Layer::Vlan(tag)) => Ok(match tag.kind {
+            TagKind::Customer => ethertype::C_TAG,
+            TagKind::Service => ethertype::S_TAG,
+        }),
+        _ => Err(Error::UnknownEtherType { layer: at }),
+    }
 }
 
 /// The protocol number that announces `next`. `end` is the number where nothing follows.
@@ -754,7 +754,7 @@ fn ipv4(
     let mut raw = vec![0; ip4::MIN_HEADER_LEN];
     raw.extend(padded_options(&ip.options, at)?);
     let total_length = length16(ip.total_length, raw.len() + inner, at)?;
-    let ihl = ip.ihl.map_or_else(|| raw.len() / 4, usize::from);
+    let ihl = ip.ihl.map_or(raw.len() / 4, usize::from);
     fits(at, "IHL", u32::try_from(ihl).unwrap_or(u32::MAX), 15)?;
     // The encoder refuses a Total Length below the header, which a malformed packet may want, so it is given a
     // sound one and the fields it will not take are written over.
