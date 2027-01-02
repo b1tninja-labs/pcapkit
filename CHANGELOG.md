@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An IPv4 Internet Timestamp option shorter than four octets, too short for its pointer and overflow/flag octets
+  (RFC 791 3.1), now sets `OPTION_BAD_SIZE`, as a route option without its pointer does.
+
 ## 0.3.1 (2026-12-27)
 
 ### Changed

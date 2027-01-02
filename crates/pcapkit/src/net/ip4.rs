@@ -16,12 +16,13 @@ pub const MAX_DATAGRAM_LEN: u32 = 65_535;
 
 const MAX_FRAGMENT_OFFSET: u16 = 0x1fff;
 
-/// Security, loose and strict source route, record route and stream identifier options (RFC 791 3.1).
+/// Security, loose and strict source route, record route, stream identifier and timestamp options (RFC 791 3.1).
 const OPT_SECURITY: u8 = 130;
 const OPT_LSRR: u8 = 131;
 const OPT_SSRR: u8 = 137;
 const OPT_RR: u8 = 7;
 const OPT_STREAM_ID: u8 = 136;
+const OPT_TIMESTAMP: u8 = 68;
 
 /// The fields of an IPv4 header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,13 +348,15 @@ pub(super) fn parse_as(bytes: &[u8], offload: bool) -> Result<Packet<'_>, Error>
     })
 }
 
-/// Whether an option of a kind whose length RFC 791 3.1 fixes, or gives a pointer octet, is another length: Security
-/// is eleven octets, Stream Identifier four (erratum 716), and the route options need room for the pointer.
+/// Whether an option of a kind whose length RFC 791 3.1 fixes, or gives fields after the length, is another length:
+/// Security is eleven octets, Stream Identifier four (erratum 716), the route options need room for the pointer, and
+/// Internet Timestamp for the pointer and the overflow and flags octet.
 fn has_bad_size(option: &IpOption<'_>) -> bool {
     match option.kind {
         OPT_SECURITY => option.data.len() != 9,
         OPT_STREAM_ID => option.data.len() != 2,
         OPT_RR | OPT_LSRR | OPT_SSRR => option.data.is_empty(),
+        OPT_TIMESTAMP => option.data.len() < 2,
         _ => false,
     }
 }
