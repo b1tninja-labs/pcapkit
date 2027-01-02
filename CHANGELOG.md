@@ -8,6 +8,8 @@
   longer gets `net::Flags::RESERVED_BITS`. `net::tcp::Segment::reserved` still holds all four.
 - A TCP SACK-permitted option that does not have length 2, or a SACK option whose data is not a multiple of eight
   octets, now gets `net::Flags::OPTION_BAD_SIZE`.
+- An IPv4 Internet Timestamp option shorter than four octets, too short for its pointer and overflow/flag octets
+  (RFC 791 3.1), now sets `OPTION_BAD_SIZE`, as a route option without its pointer does.
 
 ## 0.3.1 (2026-12-27)
 
