@@ -78,8 +78,8 @@ still miss.
   loopback, until a real capture of the owner's needs one.
 - **No compression** of captures (gzip, zstd). A caller decompresses first.
 - **No writing of pktmon or ETL.** The writer emits pcap and pcapng only.
-- **No packet crafting API.** `ip4::Header::encode` and `ip6::Header::encode` write a header from its fields; nothing
-  builds whole packets.
+- **No sending of built packets.** `build` (added after v1 was written, at the owner's request) composes frames into
+  bytes for tests and captures; it opens no socket.
 - **No time-zone or wall-clock conversion.** A timestamp is a count since the epoch the source defines, with a
   resolution; formatting is the caller's.
 

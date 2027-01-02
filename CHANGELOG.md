@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-### Fixed
-
-- A TCP segment with only the AE bit of Accurate ECN (RFC 9768) set among the four bits before the control bits no
-  longer gets `net::Flags::RESERVED_BITS`. `net::tcp::Segment::reserved` still holds all four.
-- A TCP SACK-permitted option that does not have length 2, or a SACK option whose data is not a multiple of eight
-  octets, now gets `net::Flags::OPTION_BAD_SIZE`.
-- An IPv4 Internet Timestamp option shorter than four octets, too short for its pointer and overflow/flag octets
-  (RFC 791 3.1), now sets `OPTION_BAD_SIZE`, as a route option without its pointer does.
 ### Added
 
 - `net::icmp4` and `net::icmp6`: `ICMPv4` (RFC 792, RFC 1191, RFC 4884) and `ICMPv6` (RFC 4443, RFC 4884) messages:
@@ -17,6 +9,9 @@
   original datagram as bytes. Other types, Neighbor Discovery (RFC 4861) and its options among them, are kept raw.
 - `net::Quoted`, `net::protocol::ICMP`, `Flags::ORIGINAL_LENGTH_OVERRUN`, `flow::Packet::icmp4` and
   `flow::Packet::icmp6`.
+- `pcapkit::build`: Ethernet, VLAN, IPv4, IPv6 and its extension headers, UDP, TCP and raw payload composed layer by
+  layer into bytes, every length, type number and checksum automatic and overridable, and `pcap_file` and
+  `pcapng_file` to keep the frames. Nothing is sent.
 
 ### Changed
 
@@ -32,6 +27,15 @@
 - `net::Layered::ports`, and so `flow::PortFilter`, gives nothing for ICMP, as before: the ports of a quoted datagram
   are not those of the packet.
 - `pcapkit list` prints the type and code of an ICMP message, and the identifier and sequence number of an echo.
+
+### Fixed
+
+- A TCP segment with only the AE bit of Accurate ECN (RFC 9768) set among the four bits before the control bits no
+  longer gets `net::Flags::RESERVED_BITS`. `net::tcp::Segment::reserved` still holds all four.
+- A TCP SACK-permitted option that does not have length 2, or a SACK option whose data is not a multiple of eight
+  octets, now gets `net::Flags::OPTION_BAD_SIZE`.
+- An IPv4 Internet Timestamp option shorter than four octets, too short for its pointer and overflow/flag octets
+  (RFC 791 3.1), now sets `OPTION_BAD_SIZE`, as a route option without its pointer does.
 
 ## 0.3.1 (2026-12-27)
 

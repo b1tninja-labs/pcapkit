@@ -10,6 +10,9 @@ mod convert;
 #[path = "../examples/dhcp_extract.rs"]
 mod dhcp_extract;
 #[allow(dead_code, reason = "each example's `main` is unused here")]
+#[path = "../examples/generate.rs"]
+mod generate;
+#[allow(dead_code, reason = "each example's `main` is unused here")]
 #[path = "../examples/tcp_follow.rs"]
 mod tcp_follow;
 
@@ -366,4 +369,21 @@ fn tcp_follow_reports_a_last_segment_cut_inside_its_tcp_header() {
         .unwrap();
     let stream = tcp_follow::follow(&writer.into_inner(), from, to).unwrap();
     assert!(!stream.cut);
+}
+
+#[test]
+fn generate_writes_three_frames_and_one_has_a_bad_checksum() {
+    let file = generate::capture().unwrap();
+    let flags: Vec<_> = flow::packets(&file)
+        .unwrap()
+        .map(|packet| {
+            let data = packet.unwrap().data;
+            let captured = pcapkit::decode::Captured::new(linktype::ETHERNET, data);
+            pcapkit::decode::layers(captured).anomalies.flags
+        })
+        .collect();
+    assert_eq!(flags.len(), 3);
+    assert_eq!(flags[0], pcapkit::net::Flags::EMPTY);
+    assert_eq!(flags[1], pcapkit::net::Flags::EMPTY);
+    assert_eq!(flags[2], pcapkit::net::Flags::BAD_CHECKSUM);
 }
