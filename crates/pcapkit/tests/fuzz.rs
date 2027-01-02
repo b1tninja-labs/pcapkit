@@ -123,6 +123,20 @@ fn frames() -> Vec<Vec<u8>> {
     ]
 }
 
+/// Echo and error messages of both ICMP versions, with length attributes.
+fn icmp_frames() -> Vec<Vec<u8>> {
+    let quote = ipv4(17, 0, &[], &udp());
+    let exceeded = [&[11, 0, 0, 0, 0, 10, 0, 0][..], &quote, &[0; 12]].concat();
+    let too_big = [&[2, 0, 0, 0, 0, 0, 5, 0][..], &ipv6(17, &udp())].concat();
+    let unreachable = [&[1, 4, 0, 0, 1, 0, 0, 0][..], &[0x60; 12]].concat();
+    vec![
+        ethernet(&[], 0x0800, &ipv4(1, 0, &[], &[8, 0, 0, 0, 0, 1, 0, 2, 9])),
+        ethernet(&[], 0x0800, &ipv4(1, 0, &[], &exceeded)),
+        ethernet(&[], 0x86DD, &ipv6(58, &too_big)),
+        ethernet(&[], 0x86DD, &ipv6(58, &unreachable)),
+    ]
+}
+
 /// An authentication header of 16 octets naming `next`.
 fn ah(next: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = vec![
@@ -160,6 +174,8 @@ fn transport_at(frame: &[u8]) -> usize {
     let raw = match view.transport().unwrap() {
         Transport::Udp(u) => u.raw,
         Transport::Tcp(t) => t.raw,
+        Transport::Icmp4(m) => m.raw,
+        Transport::Icmp6(m) => m.raw,
     };
     raw.as_ptr() as usize - frame.as_ptr() as usize
 }
@@ -943,6 +959,7 @@ fn every_offset_of_every_frame_mutated() {
     let mut frames = frames();
     frames.extend(fragment_frames());
     frames.extend(path_frames());
+    frames.extend(icmp_frames());
     let tally = for_each_seed(&frames, SEED.rotate_left(32), |frame, run| {
         for at in 0..frame.len() {
             every_mutant_at(frame, at, |mutant| {

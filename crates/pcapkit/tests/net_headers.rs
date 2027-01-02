@@ -247,8 +247,8 @@ fn decode_layers() {
     assert!(net::decode(&[], None).error.is_some());
 
     // Another protocol is not an error: the IP payload is what there is.
-    let icmp = ip4(1, b"echo");
-    let view = net::decode(&icmp, None);
+    let igmp = ip4(2, b"echo");
+    let view = net::decode(&igmp, None);
     assert_eq!(
         (view.transport, view.payload, view.error),
         (None, &b"echo"[..], None)

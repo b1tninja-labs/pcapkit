@@ -10,6 +10,28 @@
   octets, now gets `net::Flags::OPTION_BAD_SIZE`.
 - An IPv4 Internet Timestamp option shorter than four octets, too short for its pointer and overflow/flag octets
   (RFC 791 3.1), now sets `OPTION_BAD_SIZE`, as a route option without its pointer does.
+### Added
+
+- `net::icmp4` and `net::icmp6`: `ICMPv4` (RFC 792, RFC 1191, RFC 4884) and `ICMPv6` (RFC 4443, RFC 4884) messages:
+  type, code, checksum, echo, Destination Unreachable, Time Exceeded, Packet Too Big, Parameter Problem and the quoted
+  original datagram as bytes. Other types, Neighbor Discovery (RFC 4861) and its options among them, are kept raw.
+- `net::Quoted`, `net::protocol::ICMP`, `Flags::ORIGINAL_LENGTH_OVERRUN`, `flow::Packet::icmp4` and
+  `flow::Packet::icmp6`.
+
+### Changed
+
+- **Breaking:** `net::Transport` has the new variants `Icmp4` and `Icmp6`, and `net::Layer` the new variants `Icmp4`
+  and `Icmp6`, so an exhaustive `match` on either no longer compiles. The next release is 0.4.0.
+- An ICMP message is now decoded: `net::Layered::transport` holds it, `payload` (there, in `decode::Layers` and in
+  `flow::Packet`) is what follows the ICMP header (echo data, quoted datagram without its extensions, or the rest of a
+  type that is not decoded) instead of the whole message, and a message shorter than its header is a `net_error`.
+- `decode::layers` and `net::decode_verifying` verify the ICMP checksum, so a packet with a wrong one now has
+  `BAD_CHECKSUM`.
+- `flow::Protocol` keeps `Ip(1)` and `Ip(58)` for ICMP, now shown as `ICMP` and `ICMPv6` instead of `IP-1` and `IP-58`,
+  and gives that number also to ICMP behind authentication headers (before, `Ip(51)`).
+- `net::Layered::ports`, and so `flow::PortFilter`, gives nothing for ICMP, as before: the ports of a quoted datagram
+  are not those of the packet.
+- `pcapkit list` prints the type and code of an ICMP message, and the identifier and sequence number of an echo.
 
 ## 0.3.1 (2026-12-27)
 

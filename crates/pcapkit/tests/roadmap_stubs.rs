@@ -168,3 +168,17 @@ fn reasm_tcp() {}
 #[test]
 #[ignore = "etl.parse: deferred; see ROADMAP.md"]
 fn etl_parse() {}
+
+// icmp.header: built; the real tests are named in ROADMAP.md.
+
+// icmp.echo: built; the real tests are named in ROADMAP.md.
+
+// icmp.errors: built; the real tests are named in ROADMAP.md.
+
+// icmp.length: built; the real tests are named in ROADMAP.md.
+
+// icmp.csum: built; the real tests are named in ROADMAP.md.
+
+#[test]
+#[ignore = "icmp.ndp: deferred; see ROADMAP.md"]
+fn icmp_ndp() {}

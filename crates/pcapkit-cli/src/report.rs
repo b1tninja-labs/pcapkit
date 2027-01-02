@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use pcapkit::Timestamp;
 use pcapkit::flow::{self, Format, Losses, Packet, PortFilter, Protocol};
 use pcapkit::link::{Link, Protocol as LinkProtocol};
+use pcapkit::net::{icmp4, icmp6};
 use pcapkit::pcap;
 use pcapkit::pcapng::{self, Block};
 
@@ -17,6 +18,35 @@ fn read_failure(error: impl std::fmt::Display) -> Failure {
 
 fn time_text(time: Option<Timestamp>) -> String {
     time.map_or_else(|| "-".to_owned(), |t| format!("{}.{:09}", t.secs, t.nanos))
+}
+
+/// The type and code of a decoded ICMP message, and the identifier and sequence number of an echo.
+fn icmp_text(packet: &Packet<'_>) -> String {
+    let (message_type, code, echo) = if let Some(m) = packet.icmp4() {
+        let echo = match m.body {
+            icmp4::Body::Echo {
+                identifier,
+                sequence,
+                ..
+            } => Some((identifier, sequence)),
+            _ => None,
+        };
+        (m.message_type, m.code, echo)
+    } else if let Some(m) = packet.icmp6() {
+        let echo = match m.body {
+            icmp6::Body::Echo {
+                identifier,
+                sequence,
+                ..
+            } => Some((identifier, sequence)),
+            _ => None,
+        };
+        (m.message_type, m.code, echo)
+    } else {
+        return String::new();
+    };
+    let echo = echo.map_or_else(String::new, |(id, seq)| format!(" id {id} seq {seq}"));
+    format!(" type {message_type} code {code}{echo}")
 }
 
 /// The line `list` prints for a packet. Times are seconds since the epoch of the file.
@@ -37,12 +67,13 @@ fn line(packet: &Packet<'_>) -> String {
         _ => "-".to_owned(),
     };
     let mut text = format!(
-        "{} {} if {}.{} {ends} {} len {}",
+        "{} {} if {}.{} {ends} {}{} len {}",
         packet.index,
         time_text(packet.time),
         packet.section,
         packet.interface,
         packet.protocol,
+        icmp_text(packet),
         packet.payload.len(),
     );
     if !packet.anomalies.is_empty() {

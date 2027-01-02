@@ -11,8 +11,8 @@ untrusted input it is: errors and flags instead of panics, and fixed caps on any
 - **pcap**: read (strict or lenient), incremental feeding, write; both byte orders, microsecond and nanosecond times.
 - **pcapng**: sections, interfaces, enhanced and simple packet blocks, options; read, incremental feeding, write.
   Other block types are passed through as raw bytes.
-- **Decode**: Ethernet II with VLAN tags, IPv4, IPv6 with extension headers, UDP, TCP headers and options, and
-  checksum verification.
+- **Decode**: Ethernet II with VLAN tags, IPv4, IPv6 with extension headers, UDP, TCP headers and options, ICMPv4 and
+  ICMPv6 messages, and checksum verification.
 - **Flow view**: one item per packet with time, addresses, ports and payload, a port filter, and pcap/pcapng
   conversion that reports what it could not carry over.
 

@@ -2,7 +2,7 @@
 //! anomaly seen.
 //!
 //! [`layers`] takes the captured octets and what the capture file says about them. It verifies the IPv4 header
-//! checksum and the UDP or TCP checksum, so [`Flags::BAD_CHECKSUM`] is expected on packets captured on their sender,
+//! checksum and the UDP, TCP or ICMP checksum, so [`Flags::BAD_CHECKSUM`] is expected on packets captured on their sender,
 //! where the adapter fills the checksum in later. It never panics and never fails outright.
 //!
 //! ```
@@ -113,7 +113,7 @@ pub struct Layers<'a> {
     pub fcs: Option<&'a [u8]>,
     /// The network and transport layers of an IP packet, with their own flags.
     pub ip: Option<Layered<'a>>,
-    /// The innermost data reached: the UDP or TCP payload, else the IP payload, else the data of the link frame,
+    /// The innermost data reached: the UDP, TCP or ICMP payload, else the IP payload, else the data of the link frame,
     /// else the captured octets; never the frame check sequence.
     pub payload: &'a [u8],
     /// Everything odd about the packet.
@@ -136,7 +136,7 @@ impl<'a> Layers<'a> {
         self.ip?.network
     }
 
-    /// The UDP or TCP layer, if its header was read.
+    /// The UDP, TCP or ICMP layer, if its header was read.
     #[must_use]
     pub fn transport(&self) -> Option<Transport<'a>> {
         self.ip?.transport
