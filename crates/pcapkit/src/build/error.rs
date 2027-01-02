@@ -20,7 +20,7 @@ pub enum Error {
     },
     /// A checksum was to be computed and there is no IP layer outside the transport header.
     NoIpLayer {
-        /// The UDP or TCP header.
+        /// The UDP, TCP or `ICMPv6` header.
         layer: usize,
     },
     /// More option octets than an IPv4 or TCP header holds.

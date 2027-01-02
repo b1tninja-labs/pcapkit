@@ -9,7 +9,7 @@
   original datagram as bytes. Other types, Neighbor Discovery (RFC 4861) and its options among them, are kept raw.
 - `net::Quoted`, `net::protocol::ICMP`, `Flags::ORIGINAL_LENGTH_OVERRUN`, `flow::Packet::icmp4` and
   `flow::Packet::icmp6`.
-- `pcapkit::build`: Ethernet, VLAN, IPv4, IPv6 and its extension headers, UDP, TCP and raw payload composed layer by
+- `pcapkit::build`: Ethernet, VLAN, IPv4, IPv6 and its extension headers, UDP, TCP, ICMPv4, ICMPv6 and raw payload composed layer by
   layer into bytes, every length, type number and checksum automatic and overridable, and `pcap_file` and
   `pcapng_file` to keep the frames. Nothing is sent.
 

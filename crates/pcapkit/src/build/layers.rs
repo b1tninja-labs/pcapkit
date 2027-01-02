@@ -3,7 +3,7 @@
 use super::Error;
 use crate::link::{self, MacAddr, TagKind, ethertype};
 use crate::net::tcp::Control;
-use crate::net::{csum, ip4, ip6, protocol, tcp, udp};
+use crate::net::{csum, icmp4, icmp6, ip4, ip6, protocol, tcp, udp};
 
 /// The protocol number of IPv4 carried inside IP, and of IPv6 (IANA "Assigned Internet Protocol Numbers").
 const PROTOCOL_IPV4: u8 = 4;
@@ -38,6 +38,10 @@ pub enum Layer {
     Udp(Udp),
     /// A TCP header.
     Tcp(Tcp),
+    /// An `ICMPv4` header.
+    Icmp4(Icmp4),
+    /// An `ICMPv6` header.
+    Icmp6(Icmp6),
     /// Octets written as they are.
     Payload(Vec<u8>),
 }
@@ -52,7 +56,7 @@ macro_rules! into_layer {
     };
 }
 
-into_layer!(Ethernet Vlan Ipv4 Ipv6 HopByHop DestinationOptions Routing FragmentHeader Auth Udp Tcp);
+into_layer!(Ethernet Vlan Ipv4 Ipv6 HopByHop DestinationOptions Routing FragmentHeader Auth Udp Tcp Icmp4 Icmp6);
 
 /// An Ethernet II header.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,6 +393,98 @@ impl Udp {
     }
 }
 
+/// An `ICMPv4` header of eight octets (RFC 792). What follows it, such as echo data or a quoted datagram, is the layers
+/// inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Icmp4 {
+    /// Type.
+    pub message_type: u8,
+    /// Code.
+    pub code: u8,
+    /// The second word, whose meaning depends on the type: identifier and sequence number of an echo, the MTU or
+    /// pointer of an error, otherwise unused.
+    pub rest: [u8; 4],
+    /// Checksum. `None` computes it.
+    pub checksum: Option<u16>,
+}
+
+impl Icmp4 {
+    /// A header with a zero second word.
+    #[must_use]
+    pub const fn new(message_type: u8, code: u8) -> Self {
+        Self {
+            message_type,
+            code,
+            rest: [0; 4],
+            checksum: None,
+        }
+    }
+
+    /// Echo.
+    #[must_use]
+    pub const fn echo(identifier: u16, sequence: u16) -> Self {
+        let [a, b] = identifier.to_be_bytes();
+        let [c, d] = sequence.to_be_bytes();
+        let mut header = Self::new(icmp4::ECHO, 0);
+        header.rest = [a, b, c, d];
+        header
+    }
+
+    /// Echo Reply.
+    #[must_use]
+    pub const fn echo_reply(identifier: u16, sequence: u16) -> Self {
+        let mut header = Self::echo(identifier, sequence);
+        header.message_type = icmp4::ECHO_REPLY;
+        header
+    }
+}
+
+/// An `ICMPv6` header of eight octets (RFC 4443 2.1, 4). What follows it, such as echo data or a quoted datagram, is the layers
+/// inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Icmp6 {
+    /// Type.
+    pub message_type: u8,
+    /// Code.
+    pub code: u8,
+    /// The second word, whose meaning depends on the type: identifier and sequence number of an echo, the MTU or
+    /// pointer of an error, otherwise unused.
+    pub rest: [u8; 4],
+    /// Checksum. `None` computes it.
+    pub checksum: Option<u16>,
+}
+
+impl Icmp6 {
+    /// A header with a zero second word.
+    #[must_use]
+    pub const fn new(message_type: u8, code: u8) -> Self {
+        Self {
+            message_type,
+            code,
+            rest: [0; 4],
+            checksum: None,
+        }
+    }
+
+    /// Echo Request.
+    #[must_use]
+    pub const fn echo(identifier: u16, sequence: u16) -> Self {
+        let [a, b] = identifier.to_be_bytes();
+        let [c, d] = sequence.to_be_bytes();
+        let mut header = Self::new(icmp6::ECHO_REQUEST, 0);
+        header.rest = [a, b, c, d];
+        header
+    }
+
+    /// Echo Reply.
+    #[must_use]
+    pub const fn echo_reply(identifier: u16, sequence: u16) -> Self {
+        let mut header = Self::echo(identifier, sequence);
+        header.message_type = icmp6::ECHO_REPLY;
+        header
+    }
+}
+
 /// A TCP header (RFC 9293 3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tcp {
@@ -510,12 +606,14 @@ fn ip_protocol(
         Some(Layer::Auth(_)) => Some(protocol::AH),
         Some(Layer::Udp(_)) => Some(protocol::UDP),
         Some(Layer::Tcp(_)) => Some(protocol::TCP),
+        Some(Layer::Icmp4(_)) => Some(protocol::ICMP),
+        Some(Layer::Icmp6(_)) => Some(protocol::ICMPV6),
         Some(Layer::Ethernet(_) | Layer::Vlan(_) | Layer::Payload(_)) => None,
     };
     found.ok_or(Error::UnknownProtocol { layer: at })
 }
 
-/// Appends the header of `layer` to `out`. `inner` is the number of octets that will follow it. A UDP or TCP
+/// Appends the header of `layer` to `out`. `inner` is the number of octets that will follow it. A transport or ICMP
 /// checksum that is not given is left zero for the caller to fill in.
 pub(super) fn encode(
     layer: &Layer,
@@ -600,9 +698,17 @@ pub(super) fn encode(
             out.extend_from_slice(&h.checksum.unwrap_or(0).to_be_bytes());
         }
         Layer::Tcp(h) => tcp_header(h, at, out)?,
+        Layer::Icmp4(h) => icmp_header(h.message_type, h.code, h.checksum, h.rest, out),
+        Layer::Icmp6(h) => icmp_header(h.message_type, h.code, h.checksum, h.rest, out),
         Layer::Payload(bytes) => out.extend_from_slice(bytes),
     }
     Ok(())
+}
+
+fn icmp_header(kind: u8, code: u8, checksum: Option<u16>, rest: [u8; 4], out: &mut Vec<u8>) {
+    out.extend_from_slice(&[kind, code]);
+    out.extend_from_slice(&checksum.unwrap_or(0).to_be_bytes());
+    out.extend_from_slice(&rest);
 }
 
 fn fits(layer: usize, field: &'static str, value: u32, max: u32) -> Result<(), Error> {

@@ -2,8 +2,8 @@
 //! anomaly it is for.
 
 use pcapkit::build::{
-    Auth, Builder, DestinationOptions, Error, Ethernet, FragmentHeader, HopByHop, Ipv4, Ipv6,
-    Layer, Routing, Tcp, Tlv, Udp, Vlan, pcap_file, pcapng_file,
+    Auth, Builder, DestinationOptions, Error, Ethernet, FragmentHeader, HopByHop, Icmp4, Icmp6,
+    Ipv4, Ipv6, Layer, Routing, Tcp, Tlv, Udp, Vlan, pcap_file, pcapng_file,
 };
 use pcapkit::decode::{Captured, Layers, layers};
 use pcapkit::flow;
@@ -624,4 +624,88 @@ fn built_frames_go_into_both_capture_formats() {
         assert!(packets[1].anomalies.is_empty());
         assert_eq!(packets[1].payload, b"hello");
     }
+}
+
+#[test]
+fn icmp_echoes_decode_with_checksums_that_verify() {
+    let v4 = eth()
+        .push(Ipv4::new(A4, B4))
+        .push(Icmp4::echo(0x1234, 7))
+        .payload(b"ping!");
+    let frame = v4.build().unwrap();
+    let view = decode(&frame);
+    assert!(view.anomalies.is_empty(), "{:?}", view.anomalies);
+    let Some(Transport::Icmp4(message)) = view.transport() else {
+        panic!("not ICMPv4");
+    };
+    assert_eq!((message.message_type, message.code), (8, 0));
+    assert!(matches!(
+        message.body,
+        net::icmp4::Body::Echo {
+            identifier: 0x1234,
+            sequence: 7,
+            data: b"ping!"
+        }
+    ));
+
+    let v6 = eth()
+        .push(Ipv6::new(a6(1), a6(2)))
+        .push(Icmp6::echo_reply(0x1234, 7))
+        .payload(b"pong!");
+    let frame = v6.build().unwrap();
+    let view = decode(&frame);
+    assert!(view.anomalies.is_empty(), "{:?}", view.anomalies);
+    let Some(Transport::Icmp6(message)) = view.transport() else {
+        panic!("not ICMPv6");
+    };
+    assert_eq!(message.message_type, 129);
+
+    for (mut header, given) in [(v4, 3usize), (v6, 3)] {
+        match &mut header.layers[given - 1] {
+            Layer::Icmp4(h) => h.checksum = Some(0x0102),
+            Layer::Icmp6(h) => h.checksum = Some(0x0102),
+            other => panic!("{other:?}"),
+        }
+        assert!(flags(&header).contains(Flags::BAD_CHECKSUM));
+    }
+}
+
+#[test]
+fn an_icmp_error_quotes_a_datagram_whose_checksums_are_filled_in_first() {
+    let frame = eth()
+        .push(Ipv4::new(B4, A4))
+        .push(Icmp4::new(3, 3))
+        .push(Ipv4::new(A4, B4))
+        .push(Udp::new(5000, 69))
+        .payload(b"odd")
+        .build()
+        .unwrap();
+    let view = decode(&frame);
+    assert!(view.anomalies.is_empty(), "{:?}", view.anomalies);
+    let quoted = net::decode_verifying(view.payload, None);
+    assert!(quoted.flags.is_empty(), "{:?}", quoted.flags);
+    assert_eq!(quoted.ports(), Some((5000, 69)));
+}
+
+#[test]
+fn only_icmpv4_needs_no_ip_layer() {
+    let message = eth().push(Icmp4::echo(1, 2)).push(Layer::Payload(vec![9]));
+    let mut message = message;
+    if let Layer::Ethernet(header) = &mut message.layers[0] {
+        header.ether_type = Some(0x88b5);
+    }
+    let frame = message.build().unwrap();
+    assert_eq!(net::csum::sum(&frame[14..]), 0xffff);
+
+    assert_eq!(
+        Builder::new().push(Icmp6::echo(1, 2)).build(),
+        Err(Error::NoIpLayer { layer: 0 })
+    );
+    assert_eq!(
+        Builder::new()
+            .push(Ipv4::new(A4, B4))
+            .push(Icmp6::echo(1, 2))
+            .build(),
+        Err(Error::NoIpLayer { layer: 1 })
+    );
 }
