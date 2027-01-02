@@ -34,7 +34,7 @@ use std::net::IpAddr;
 use crate::decode::split;
 use crate::link::{self, Link, MacAddr};
 use crate::net::overlap::{OverlapTracker, Scope, ScopeTag};
-use crate::net::{self, IpVersion, Layered, Network, Transport, protocol, tcp, udp};
+use crate::net::{self, IpVersion, Layered, Network, Transport, icmp4, icmp6, protocol, tcp, udp};
 use crate::{LinkType, Timestamp, pcap, pcapng};
 
 /// A capture file format.
@@ -122,7 +122,8 @@ pub enum Protocol {
     Udp,
     /// TCP, with the same reservation.
     Tcp,
-    /// Another IP protocol number.
+    /// Another IP protocol number, [`protocol::ICMP`] and [`protocol::ICMPV6`] among them, also when behind
+    /// authentication headers. [`Packet::icmp4`] and [`Packet::icmp6`] give the decoded message.
     Ip(u8),
     /// Not IP, or a packet whose IP header could not be read.
     Other,
@@ -133,6 +134,8 @@ impl fmt::Display for Protocol {
         match self {
             Self::Udp => f.write_str("UDP"),
             Self::Tcp => f.write_str("TCP"),
+            Self::Ip(protocol::ICMP) => f.write_str("ICMP"),
+            Self::Ip(protocol::ICMPV6) => f.write_str("ICMPv6"),
             Self::Ip(number) => write!(f, "IP-{number}"),
             Self::Other => f.write_str("other"),
         }
@@ -254,7 +257,7 @@ pub struct Packet<'a> {
     pub destination: Option<Endpoint>,
     /// What the packet carries.
     pub protocol: Protocol,
-    /// The innermost data reached: the UDP or TCP payload, else the IP payload, else the data of the link frame,
+    /// The innermost data reached: the UDP, TCP or ICMP payload, else the IP payload, else the data of the link frame,
     /// else the captured octets; never the frame check sequence.
     pub payload: &'a [u8],
     /// Everything odd about the packet.
@@ -267,7 +270,7 @@ impl<'a> Packet<'a> {
     pub fn udp(&self) -> Option<udp::Datagram<'a>> {
         match self.ip?.transport? {
             Transport::Udp(datagram) => Some(datagram),
-            Transport::Tcp(_) => None,
+            _ => None,
         }
     }
 
@@ -277,7 +280,25 @@ impl<'a> Packet<'a> {
     pub fn tcp(&self) -> Option<tcp::Segment<'a>> {
         match self.ip?.transport? {
             Transport::Tcp(segment) => Some(segment),
-            Transport::Udp(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The `ICMPv4` message, if its header was read.
+    #[must_use]
+    pub fn icmp4(&self) -> Option<icmp4::Message<'a>> {
+        match self.ip?.transport? {
+            Transport::Icmp4(message) => Some(message),
+            _ => None,
+        }
+    }
+
+    /// The `ICMPv6` message, if its header was read.
+    #[must_use]
+    pub fn icmp6(&self) -> Option<icmp6::Message<'a>> {
+        match self.ip?.transport? {
+            Transport::Icmp6(message) => Some(message),
+            _ => None,
         }
     }
 
@@ -298,7 +319,8 @@ impl<'a> Packet<'a> {
 }
 
 /// The UDP and TCP ports to keep. A packet matches when either of its ports is in the set for its transport; an
-/// empty filter matches nothing. A later fragment has no ports and never matches.
+/// empty filter matches nothing. A later fragment has no ports and never matches, and neither does an ICMP message,
+/// whatever datagram it quotes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PortFilter {
     /// UDP ports.
@@ -598,9 +620,11 @@ fn ends(ip: Option<&Layered<'_>>) -> (Option<Endpoint>, Option<Endpoint>, Protoc
     let (source_port, destination_port) = layered
         .ports()
         .map_or((None, None), |(s, d)| (Some(s), Some(d)));
-    // Behind authentication headers, what they carry names the packet when it is UDP or TCP.
+    // Behind authentication headers, what they carry names the packet when it is UDP, TCP or ICMP.
     let number = match net::upper(layered) {
-        Some((inner @ (protocol::UDP | protocol::TCP), _)) => inner,
+        Some((inner @ (protocol::UDP | protocol::TCP | protocol::ICMP | protocol::ICMPV6), _)) => {
+            inner
+        }
         _ => number,
     };
     let protocol = match number {

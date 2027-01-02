@@ -36,6 +36,10 @@ state **no** byte layout, magic number, block type, option code, link-type value
 | RFC 9868 Transport Options for UDP | `udp.header` surplus area | Proposed Standard, 2025-10; only the surplus-area definition is used, to report `trailer`, never to parse options in v1 |
 | RFC 894 (STD 41) IP over Ethernet | `link.ethernet` | Current; 2 verified errata; the text has no numbered sections |
 | RFC 1042 (STD 43) IP over IEEE 802 | `link.unsupported` | Current; obsoletes RFC 948; 1 verified erratum; reported, not decoded in v1 |
+| RFC 792 (STD 5) ICMP | `icmp.*` | Current Internet Standard, 1981-09; updated by RFC 4884, 6633, 6918, 950; 3 verified errata (2 editorial, 1 on the timestamp messages), none touching a decoded field |
+| RFC 4443 (STD 89) ICMPv6 | `icmp.*` | Current; obsoletes RFC 2463; updated by RFC 4884; no verified errata |
+| RFC 4884 Extended ICMP | `icmp.length` | Proposed Standard; updates RFC 792 and 4443; updated by RFC 8335 (not read); 1 verified erratum (section 7, the extension checksum, which is not computed) |
+| RFC 1191 Path MTU discovery | `icmp.errors` | Only section 4, the Next-Hop MTU |
 | RFC 1071 Computing the Internet checksum | `csum.verify` | Informational, not a standard; updated by RFC 1141; 3 verified errata |
 | RFC 9542 3, RFC 7133 Appendix A, RFC 6325 4.1.1 | `link.ethernet`, `link.vlan` | Used for the Ethernet and tag layouts (see "Link layer, as implemented"). They restate the IEEE formats for their own protocols and are **not** IEEE 802.3 or 802.1Q |
 
@@ -92,7 +96,7 @@ the ones the rows cite. RFC 894 and RFC 1042 have unnumbered sections and are ci
 | RFC 768, RFC 9868 7 to 10, 14, 18 | yes (9868 11 not read) | `udp.header` | Surplus area and the length rules; erratum 8834 verified |
 | RFC 1071 1, RFC 1624 3 | yes (1071 4.2 on not read) | `csum.verify` | The C code in RFC 1071 4.1 is wrong (errata 560, 4918) |
 | RFC 894, RFC 1042 and errata | yes | `link.ethernet`, `link.unsupported` | RFC 894 errata 570 and 5141 fix "minimum" to "maximum"; RFC 1042 errata 1329 and 1330 are held |
-| RFC 826, RFC 792, RFC 4443 2.1 | framing only | `link.unsupported` | Reported, not decoded |
+| RFC 826, RFC 792, RFC 4443 2.1 | framing only | `link.unsupported` | Reported, not decoded on 2026-12-05; ICMP was read in full later (below) |
 | ISO/IEC TR 9577 Annex D (in the iso corpus) | yes | `link.unsupported` | Confirms SNAP identification; does not define the LLC SAP value, which is RFC 1042's |
 | RFC 8618 1, 9, 15, RFC 8497 3.6 | yes | none (pointers) | Informative references only; no byte layouts. RFC 8618 lists `https://www.tcpdump.org/` for pcap and `https://github.com/pcapng/pcapng` (commit 3c35b6a, March 2019) for pcapng: **leads for `src.pcap` and `src.pcapng`, not sources**; the pcap man page `https://www.tcpdump.org/manpages/pcap.3pcap.html` is its normative reference. RFC 8497 mentions the media type `vnd.tcpdump.pcap` only |
 
@@ -153,3 +157,16 @@ says the same.
 | `draft-ietf-opsawg-pcaplinktype-18` section 2.2.1 | local text | `LINKTYPE_ETHERNET` is 1 |
 
 The VLAN depth cap of 4 is a decision of this crate; the sources show at most two tags.
+
+## Read 2027-01-01: ICMP
+
+| Source | Read | Gives |
+|---|---|---|
+| RFC 792 lines 1 to 860 (through Echo) | `rfc_read`, `rfc_errata` | Message layouts and codes; the checksum is over the ICMP message; unused fields are zero when sent |
+| RFC 4443 2, 3, 4 | `rfc_read` | Message layouts; the checksum takes the IPv6 pseudo-header with next header 58 |
+| RFC 8200 8.1 | `rfc_read` | The pseudo-header and its upper-layer length |
+| RFC 1191 4 | `rfc_read` | Next-Hop MTU in the low 16 bits of the second word, code 4 |
+| RFC 4884 4, 5.5 | `rfc_read`, `rfc_errata` | The length attribute, its place and units in each version |
+| IANA `icmp-parameters` (types, updated 2026-10-29), `icmpv6-parameters` (types, updated 2026-10-30), `protocol-numbers` (1) | `iana_read`, `iana_lookup` | Type numbers; ICMP is protocol 1. The code registries were listed, their records not read |
+
+RFC 4861 (Neighbor Discovery) was not read: its messages are kept raw (`icmp.ndp`).

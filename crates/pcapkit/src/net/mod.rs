@@ -8,6 +8,8 @@ use std::fmt;
 
 pub mod csum;
 mod decode;
+pub mod icmp4;
+pub mod icmp6;
 pub mod ip4;
 pub mod ip6;
 pub mod overlap;
@@ -23,6 +25,8 @@ pub(crate) use decode::{lacks_total_length, upper};
 pub mod protocol {
     /// IPv6 hop-by-hop options header.
     pub const HOP_BY_HOP: u8 = 0;
+    /// `ICMPv4`.
+    pub const ICMP: u8 = 1;
     /// Transmission Control Protocol.
     pub const TCP: u8 = 6;
     /// User Datagram Protocol.
@@ -108,6 +112,9 @@ flags! {
     /// The fragment repeats an earlier one of its datagram: same place, same M flag, same octets. Only
     /// [`overlap::OverlapTracker`] sets it.
     DUPLICATE_FRAGMENT = 22;
+    /// The length attribute of an ICMP error message (RFC 4884 4) states more than the message holds, which is
+    /// then all taken for the original datagram.
+    ORIGINAL_LENGTH_OVERRUN = 23;
 }
 
 impl Flags {
@@ -170,6 +177,10 @@ pub enum Layer {
     Udp,
     /// The TCP header.
     Tcp,
+    /// The `ICMPv4` header.
+    Icmp4,
+    /// The `ICMPv6` header.
+    Icmp6,
 }
 
 /// Why a header could not be decoded.
@@ -233,6 +244,34 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// The original datagram an ICMP error message quotes, as much of it as was sent, and what RFC 4884 may append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quoted<'a> {
+    /// The quoted octets from the IP header on, zero padding included. [`decode()`] reads them as a packet cut short.
+    pub datagram: &'a [u8],
+    /// The extension structure behind them (RFC 4884 7), not interpreted. Empty when [`Quoted::length`] is zero: an
+    /// extension appended by a sender that predates RFC 4884 is then part of [`Quoted::datagram`].
+    pub extensions: &'a [u8],
+    /// The length attribute, in the message's unit (32-bit words for `ICMPv4`, 64-bit words for `ICMPv6`).
+    pub length: u8,
+}
+
+/// Splits what follows an ICMP error header by its length attribute of `length` units of `unit` octets.
+pub(crate) fn quoted<'a>(rest: &'a [u8], length: u8, unit: usize, flags: &mut Flags) -> Quoted<'a> {
+    let mut split = (rest, &rest[rest.len()..]);
+    if length != 0 {
+        match rest.split_at_checked(usize::from(length) * unit) {
+            Some(found) => split = found,
+            None => flags.insert(Flags::ORIGINAL_LENGTH_OVERRUN),
+        }
+    }
+    Quoted {
+        datagram: split.0,
+        extensions: split.1,
+        length,
+    }
+}
 
 /// Where a fragment sits in its datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

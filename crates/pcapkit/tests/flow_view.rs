@@ -104,7 +104,7 @@ fn both_formats_give_the_same_packets() {
             "1 UDP 10.0.0.1:67 10.0.0.2:68",
             "2 TCP 10.0.0.2:50000 10.0.0.1:80",
             "3 other - -",
-            "4 IP-58 fe80::1 ff02::2",
+            "4 ICMPv6 fe80::1 ff02::2",
         ]
     );
     assert_eq!(packets[0].time, Some(at(10, 1_000)));
@@ -113,7 +113,8 @@ fn both_formats_give_the_same_packets() {
     assert_eq!(packets[1].payload, b"offer");
     assert_eq!(packets[2].payload, b"GET /");
     assert_eq!(packets[3].payload, [0; 28]);
-    assert_eq!(packets[4].payload, [135, 0, 0, 0]);
+    // A type that is not decoded: what follows its checksum, here nothing.
+    assert_eq!(packets[4].payload, b"");
     assert!(
         packets.iter().all(|p| p.anomalies.is_empty()),
         "{packets:?}"

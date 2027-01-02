@@ -1,6 +1,6 @@
 //! The layered view of one IP packet.
 
-use super::{Error, Flags, Layer, be16, csum, ip4, ip6, protocol, tcp, udp};
+use super::{Error, Flags, Layer, be16, csum, icmp4, icmp6, ip4, ip6, protocol, tcp, udp};
 use crate::limits::MAX_EXT_HEADERS;
 
 /// The IP version a caller expects, for example from the link-layer protocol field.
@@ -30,6 +30,10 @@ pub enum Transport<'a> {
     Udp(udp::Datagram<'a>),
     /// A TCP segment.
     Tcp(tcp::Segment<'a>),
+    /// An `ICMPv4` message, in an IPv4 packet.
+    Icmp4(icmp4::Message<'a>),
+    /// An `ICMPv6` message, in an IPv6 packet.
+    Icmp6(icmp6::Message<'a>),
 }
 
 /// Everything decoded from one packet.
@@ -37,10 +41,11 @@ pub enum Transport<'a> {
 pub struct Layered<'a> {
     /// The IP layer, unless its header could not be read.
     pub network: Option<Network<'a>>,
-    /// UDP or TCP, when the packet carries one whose header is present, directly or behind authentication headers
-    /// (RFC 4302).
+    /// UDP, TCP or ICMP, when the packet carries one whose header is present, directly or behind authentication
+    /// headers (RFC 4302). ICMP is decoded only over its own IP version.
     pub transport: Option<Transport<'a>>,
-    /// The innermost data decoded: the transport payload, else the IP payload, else the input.
+    /// The innermost data decoded: the transport payload (for ICMP, [`icmp4::Message::payload`] or
+    /// [`icmp6::Message::payload`]), else the IP payload, else the input.
     pub payload: &'a [u8],
     /// The anomalies of every layer.
     pub flags: Flags,
@@ -53,7 +58,7 @@ impl Layered<'_> {
     /// there because the capture cut the packet (or its IP length states more than a whole frame holds), its first
     /// four octets if those were captured. In that case `transport` is `None`, [`Layered::error`] says the header is
     /// truncated and [`Layered::flags`] holds [`Flags::TRUNCATED`] or [`Flags::BAD_LENGTH`]. An IP length that itself
-    /// ends inside the header gives no ports.
+    /// ends inside the header gives no ports. An ICMP message has no ports, whatever datagram it quotes.
     /// With an IPv4 Total Length of zero only [`Flags::TRUNCATED`] counts as a cut, which a caller of [`decode()`] has to
     /// set itself: that function does not know the frame's original length.
     #[must_use]
@@ -61,6 +66,7 @@ impl Layered<'_> {
         match self.transport {
             Some(Transport::Udp(u)) => return Some((u.src_port, u.dst_port)),
             Some(Transport::Tcp(t)) => return Some((t.src_port, t.dst_port)),
+            Some(Transport::Icmp4(_) | Transport::Icmp6(_)) => return None,
             None => {}
         }
         // A Total Length of zero is flagged BAD_LENGTH whatever the frame holds, so there the flag says nothing of a cut.
@@ -158,7 +164,8 @@ fn behind_ah(number: u8, segment: &[u8], stated: usize, v6: bool) -> Upper<'_> {
 
 /// Decodes an IP packet starting at its header. No checksum is verified.
 ///
-/// UDP and TCP are decoded behind authentication headers (RFC 4302), whose integrity check value is not verified.
+/// UDP, TCP, `ICMPv4` (in IPv4) and `ICMPv6` (in IPv6) are decoded, also behind authentication headers (RFC 4302),
+/// whose integrity check value is not verified.
 ///
 /// An unfragmented IPv4 packet whose Total Length is zero, as captured on a sender that leaves segmentation to its
 /// network adapter, is read to the end of `bytes` and flagged [`Flags::BAD_LENGTH`]; [`ip4::parse`] still refuses
@@ -172,7 +179,7 @@ pub fn decode(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
     run(bytes, hint, false)
 }
 
-/// Like [`decode`], and also verifies the IPv4 header checksum and the UDP or TCP checksum.
+/// Like [`decode`], and also verifies the IPv4 header checksum and the UDP, TCP or ICMP checksum.
 ///
 /// A mismatch sets [`Flags::BAD_CHECKSUM`]. A transport checksum that cannot be checked (a
 /// fragment, a short capture, a routing header whose final destination is not known, see
@@ -181,7 +188,8 @@ pub fn decode(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
 ///
 /// An IPv4 packet with a source route still being followed is checked against the addresses of its
 /// header; a mismatch there sets [`Flags::CHECKSUM_UNVERIFIABLE`], because no document read for
-/// this crate says which destination its pseudo-header takes.
+/// this crate says which destination its pseudo-header takes. `ICMPv4` has no pseudo-header, so a
+/// mismatch there is [`Flags::BAD_CHECKSUM`] whatever the route.
 #[must_use]
 pub fn decode_verifying(bytes: &[u8], hint: Option<IpVersion>) -> Layered<'_> {
     run(bytes, hint, true)
@@ -235,7 +243,9 @@ fn v4<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
     transport(out, &found);
     // A zero UDP checksum says none was generated (RFC 768): there is nothing to verify, cut or whole.
     if verify && !has_zero_udp_checksum(out) {
-        let conclusive = !header.has_unfinished_source_route();
+        // `ICMPv4` sums no address, so no route can make its checksum doubtful.
+        let conclusive = !header.has_unfinished_source_route()
+            || matches!(out.transport, Some(Transport::Icmp4(_)));
         check(out, conclusive, |transport| match transport {
             Transport::Udp(u) => {
                 csum::udp_v4(header.src, header.dst, u.raw) != csum::Verdict::Invalid
@@ -243,6 +253,9 @@ fn v4<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
             Transport::Tcp(t) => {
                 csum::verify_transport_v4(header.src, header.dst, protocol::TCP, t.raw)
             }
+            Transport::Icmp4(m) => csum::verify(m.raw),
+            // Never decoded from IPv4.
+            Transport::Icmp6(_) => true,
         });
     }
 }
@@ -296,6 +309,9 @@ fn v6<'a>(out: &mut Layered<'a>, bytes: &'a [u8], verify: bool) {
         check(out, conclusive, |transport| match transport {
             Transport::Udp(u) => csum::udp_v6(src, dst, u.raw) == csum::Verdict::Valid,
             Transport::Tcp(t) => csum::verify_transport_v6(src, dst, protocol::TCP, t.raw),
+            Transport::Icmp6(m) => csum::verify_transport_v6(src, dst, protocol::ICMPV6, m.raw),
+            // Never decoded from IPv6.
+            Transport::Icmp4(_) => true,
         });
     }
 }
@@ -318,6 +334,15 @@ fn transport<'a>(out: &mut Layered<'a>, found: &Upper<'a>) {
     if found.bad_length && !first_fragment {
         out.flags.insert(Flags::BAD_LENGTH);
     }
+    let v6 = matches!(out.network, Some(Network::V6(_)));
+    // Where only part of the message is there, a length attribute beyond it says nothing.
+    let partial = first_fragment || segment.len() < stated;
+    let quoting = |mut flags: Flags| {
+        if partial {
+            flags.remove(Flags::ORIGINAL_LENGTH_OVERRUN);
+        }
+        flags
+    };
     let parsed = match number {
         protocol::UDP => udp::parse(segment).map(|mut u| {
             // A UDP Length beyond the IP payload is wrong, and over a complete one not a short capture. A first
@@ -333,6 +358,14 @@ fn transport<'a>(out: &mut Layered<'a>, found: &Upper<'a>) {
             (u.payload, u.flags, Transport::Udp(u))
         }),
         protocol::TCP => tcp::parse(segment).map(|t| (t.payload, t.flags, Transport::Tcp(t))),
+        protocol::ICMP if !v6 => icmp4::parse(segment).map(|mut m| {
+            m.flags = quoting(m.flags);
+            (m.payload(), m.flags, Transport::Icmp4(m))
+        }),
+        protocol::ICMPV6 if v6 => icmp6::parse(segment).map(|mut m| {
+            m.flags = quoting(m.flags);
+            (m.payload(), m.flags, Transport::Icmp6(m))
+        }),
         _ => return,
     };
     match parsed {

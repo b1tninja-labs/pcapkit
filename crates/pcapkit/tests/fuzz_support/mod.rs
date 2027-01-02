@@ -123,13 +123,17 @@ pub fn check_layered(layered: &Layered<'_>, body: &[u8], tally: &Tally) {
     if let Some(transport) = layered.transport {
         let found = found.as_ref().expect("a transport with no upper layer");
         let (number, raw, ports) = match transport {
-            Transport::Udp(u) => (protocol::UDP, u.raw, (u.src_port, u.dst_port)),
-            Transport::Tcp(t) => (protocol::TCP, t.raw, (t.src_port, t.dst_port)),
+            Transport::Udp(u) => (protocol::UDP, u.raw, Some((u.src_port, u.dst_port))),
+            Transport::Tcp(t) => (protocol::TCP, t.raw, Some((t.src_port, t.dst_port))),
+            Transport::Icmp4(m) => (protocol::ICMP, m.raw, None),
+            Transport::Icmp6(m) => (protocol::ICMPV6, m.raw, None),
         };
         assert_eq!(number, found.number, "the wrong transport");
         assert_eq!(raw.as_ptr(), found.segment.as_ptr(), "read from elsewhere");
-        assert_eq!(ports, first_ports(found.segment));
-        assert_eq!(layered.ports(), Some(ports));
+        if let Some(ports) = ports {
+            assert_eq!(ports, first_ports(found.segment));
+        }
+        assert_eq!(layered.ports(), ports);
         if found.stepped {
             hit(&tally.behind_ah);
         }
