@@ -1,5 +1,8 @@
 //! The TCP header (RFC 9293 3.1) and its options (RFC 9293 3.2, RFC 7323 2.2 and 3.2).
 //!
+//! The SACK-permitted and SACK options (RFC 2018 2 and 3) are kept as [`TcpOption::Unknown`], with their lengths
+//! checked.
+//!
 //! Segments are decoded one by one; nothing is reassembled and no option is acted on.
 
 use super::{Error, Flags, Layer, array, be16, be32, next_option};
@@ -112,7 +115,9 @@ pub struct Segment<'a> {
     pub sequence: u32,
     /// Acknowledgment number.
     pub acknowledgment: u32,
-    /// The four reserved bits, kept raw.
+    /// The four bits between the data offset and the control bits, kept raw. The lowest (`0x01`) is the AE bit of
+    /// Accurate ECN (RFC 9768, IANA "TCP Header Flags"); the other three are reserved and set
+    /// [`Flags::RESERVED_BITS`].
     pub reserved: u8,
     /// The control bits.
     pub control: Control,
@@ -177,7 +182,8 @@ pub fn parse(bytes: &[u8]) -> Result<Segment<'_>, Error> {
     let reserved = bytes[12] & 0x0f;
     let control = Control(bytes[13]);
     let mut flags = Flags::EMPTY;
-    if reserved != 0 {
+    // 0x01 is AE, assigned by RFC 9768; only the three bits above it are still reserved.
+    if reserved & 0x0e != 0 {
         flags.insert(Flags::RESERVED_BITS);
     }
     let mut rest = &bytes[MIN_HEADER_LEN..header_len];
@@ -194,6 +200,13 @@ pub fn parse(bytes: &[u8]) -> Result<Segment<'_>, Error> {
             TcpOption::Unknown {
                 kind: 2 | 3 | 8, ..
             } => flags.insert(Flags::OPTION_BAD_SIZE),
+            // SACK-permitted has no data; SACK is a list of eight-octet blocks (RFC 2018 2, 3).
+            TcpOption::Unknown { kind: 4, data } if !data.is_empty() => {
+                flags.insert(Flags::OPTION_BAD_SIZE);
+            }
+            TcpOption::Unknown { kind: 5, data } if data.len() % 8 != 0 => {
+                flags.insert(Flags::OPTION_BAD_SIZE);
+            }
             _ => {}
         }
     }

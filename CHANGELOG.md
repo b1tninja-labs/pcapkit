@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A TCP segment with only the AE bit of Accurate ECN (RFC 9768) set among the four bits before the control bits no
+  longer gets `net::Flags::RESERVED_BITS`. `net::tcp::Segment::reserved` still holds all four.
+- A TCP SACK-permitted option that does not have length 2, or a SACK option whose data is not a multiple of eight
+  octets, now gets `net::Flags::OPTION_BAD_SIZE`.
+
 ## 0.3.1 (2026-12-27)
 
 ### Changed
